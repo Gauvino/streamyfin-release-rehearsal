@@ -38,8 +38,8 @@ all pick it up with no further change.
 ## What gets declared
 
 **50 of the 52 are decided as declarable.** Two are not. One of the 50,
-`downloadQuality`, needs a matching app change before it can land, for the reason
-given under the type rules below. These are the first study's numbers, on the 52
+`downloadQuality`, needed a matching app change before it could land, for the reason
+given under the type rules below, and left the app instead. These are the first study's numbers, on the 52
 settings the app had then; the manifest records the app's keys of today, and the keys taken out since are
 under "Six keys left again" and "The app 0.56" below.
 
@@ -139,7 +139,8 @@ treatment for the simpler reason that the app has no default for them either.
   declared as-is arrives in a shape the app cannot read. Either the plugin
   declares the scalar `DownloadQuality` and the app gains a normalizer case, or
   the app's `DownloadOption` gains a `key`. That is an app-side change, so it is
-  the one key in this part that cannot land alone.
+  the one key in this part that cannot land alone. Neither happened: nothing in the
+  app read it, and the app dropped it (streamyfin#2589).
 
 - **The two language keys need a type of their own.** `defaultAudioLanguage` and
   `defaultSubtitleLanguage` are `CultureDto | null` in the app, and the existing
@@ -162,7 +163,10 @@ off the native controls. `autoPlayEpisodeCount` is no setting: it is the counter
 keeps against the maximum, and a locked value would stop auto play for good or never. The
 six went into `NotDeclared` with the reasons, and the two native player switches, which each
 name one platform, stay. None of the six was in 0.68.1, so only an unstable build ever
-stored one; a stored configuration that holds one still loads, without it.
+stored one; a stored configuration that holds one still loads, without it. Four of
+them, `deviceProfile`, `mediaListCollectionIds`, `usePopularPlugin` and `showHomeTitles`,
+later left the app with `downloadQuality` (streamyfin#2589), and their entries in
+`NotDeclared` went with them.
 
 **The app 0.56.** Four keys arrived: `musicNormalizationMode`, `showUpcomingOnHome` and
 `stillWatchingPreset` with Jellyfin 12's support (streamyfin#2192), `syncPlayIgnoreWait` with
@@ -238,6 +242,13 @@ its default is never empty, so it is never a fallback either. Locked, it is appl
 the app reads its settings, `byTarget` and `known` read as empty, and the device's own come back
 once it is unlocked. No default, so nothing changes until an administrator locks one. The form
 offers no control for the object: it is written on the Yaml tab, as `byKind.cast`.
+
+**The Cast receiver, streamyfin#2646.** `castReceiverChannel` is the Streamyfin receiver a cast
+launches, `stable` or `beta`, which gets every change first. It is a string offered from a list, as
+`hiddenHomeHeroSections` is, so an administrator's YAML still loads the day the app adds a channel,
+and the generator reads the list from `CHANNEL_LABEL_KEYS` in the app's `CastReceiverSettings.tsx`.
+It has no default: left empty, each device follows the receiver its app version names. Locked, the
+app greys its own row and launches the administrator's channel.
 
 ## The manifest, and the test that reads it
 
@@ -369,4 +380,5 @@ forbid.
 land first, so it stays in `NotDeclared` with that as its written reason, and
 moves across in the pull request that carries the app change. The manifest says
 what is true rather than pretending, which is the whole point of the second
-assertion.
+assertion. It never moved across: the app dropped the setting instead
+(streamyfin#2589), and its entry left `NotDeclared` with it.
