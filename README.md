@@ -64,7 +64,7 @@
     <td align="center"><em>Home: the rows of the app's home screen, as the app draws them</em></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/screenshots/notifications.png" alt="The Notifications tab: one card per event with its switch and the wait between two of the same event"></td>
+    <td width="50%"><img src="assets/screenshots/notifications.png" alt="The Notifications tab: one card per event with its switch, and on the events that wait, how long two of the same stay apart"></td>
     <td width="50%"><img src="assets/screenshots/yaml.png" alt="The Yaml Editor tab: the configuration as one YAML document in a code editor"></td>
   </tr>
   <tr>
@@ -132,7 +132,7 @@ Add this URL the same way as above, beside the one you already have:
 https://raw.githubusercontent.com/streamyfin/jellyfin-plugin-streamyfin/main/manifest-unstable.json
 ```
 
-An unstable build is numbered above the release it follows: after 0.68.1.0 they are 0.68.1.1, 0.68.1.2 and so on, counting commits. The next release, 0.70.0.0, is above all of them, so **removing the unstable repository puts you back on the stable path by itself**: the next release is offered as an ordinary update. Nothing has to be uninstalled.
+An unstable build is numbered above the release it follows: after 0.70.0.0 they are 0.70.0.1, 0.70.0.2 and so on, counting commits. The next release is above all of them, so **removing the unstable repository puts you back on the stable path by itself**: the next release is offered as an ordinary update. Nothing has to be uninstalled.
 
 Keep both repositories and you are on the unstable channel, since its builds are the newer number until the next release goes out. That is the point of it, and it is the reason to remove the URL once you are done testing.
 

@@ -164,11 +164,13 @@ const formatBound = (n) => String(n);
 
 // A refusal the route itself wrote says which of several things to do. Anything else,
 // including losing the session, is the one sentence.
+// ASP.NET writes the sentence as JSON, so it is read as JSON, as the Targeting page reads its
+// own: taking the quotes off left an escaped quote or letter on screen as its escape (#242).
 export const askingFailed = (error) => {
-    const said = typeof error?.body === "string" ? error.body.trim() : "";
-    const plain = said.startsWith("\"") && said.endsWith("\"") ? said.slice(1, -1) : said;
+    let said = null;
+    try { said = JSON.parse(typeof error?.body === "string" ? error.body : ""); } catch { /* not a sentence */ }
 
-    return plain && plain.length < 200 && !plain.startsWith("{") ? plain : "The server could not be asked.";
+    return typeof said === "string" && said.trim() ? said.trim() : "The server could not be asked.";
 };
 
 // What a probe answer reads as. The server says what it found and why; this only
@@ -544,9 +546,9 @@ const problemOf = (row) => {
         }
     }
 
-    // A choice whose value is null is a real answer, the playback quality's "no cap".
-    // Jellyfin's JSON options omit a null, so that option arrives with no value key at
-    // all: compared strictly it looked absent, and Max was refused as an empty field.
+    // A choice whose value is null is a real answer, the playback quality's Auto, the app's
+    // own default. Jellyfin's JSON options omit a null, so that option arrives with no value
+    // key at all: compared strictly it looked absent, and it was refused as an empty field.
     if (field.control === "Select" && value === null && !(field.options ?? []).some((o) => (o.value ?? null) === null)) {
         return "Choose a value.";
     }
@@ -692,7 +694,7 @@ export const createForm = (mount, { fields = [], values = {}, defaults = {}, cul
 
     // What Reset puts back: the default the plugin declares, or else the app's own, which
     // the server reads from the app's source and sends with the field. A null the app sends
-    // is a default, as the bitrate's no cap is; a field sent without one has none.
+    // is a default, as the bitrate's Auto is; a field sent without one has none.
     const resetValue = (field) => {
         const declared = defaultValue(field);
         if (declared !== undefined) return declared;
@@ -852,11 +854,12 @@ export const createForm = (mount, { fields = [], values = {}, defaults = {}, cul
         }
 
         if (field.control === "Composite") {
-            // The home layout, the one shape left, has a tab of its own to edit it on.
+            // The home layout has a tab of its own to edit it on; any other shape is written on the Yaml tab.
+            const [tab, tabName] = field.key === "home" ? ["Home", "Home"] : ["Yaml", "Yaml Editor"];
             const foot = el("div", "sf-foot");
-            const note = el("span", "sf-note", "Edited on the Home tab. ");
-            const link = el("a", null, "Open the Home tab");
-            link.href = "#/configurationpage?name=Home";
+            const note = el("span", "sf-note", `Edited on the ${tabName} tab. `);
+            const link = el("a", null, `Open the ${tabName} tab`);
+            link.href = `#/configurationpage?name=${tab}`;
             note.appendChild(link);
             foot.appendChild(note);
             row.el.appendChild(foot);
@@ -1099,8 +1102,11 @@ export const createForm = (mount, { fields = [], values = {}, defaults = {}, cul
             if (overridesOnly) applyVisibility();
             notify();
         },
-        markSaved: () => {
-            for (const row of rows.values()) row.baseline = snapshot(row);
+        // The rows as they are, taken when a save is sent: its answer comes later, and the
+        // rows changed meanwhile were not sent.
+        saving: () => new Map([...rows].map(([key, row]) => [key, snapshot(row)])),
+        markSaved: (sent) => {
+            for (const [key, row] of rows) row.baseline = sent?.get(key) ?? snapshot(row);
             notify();
         },
         search: (text) => {

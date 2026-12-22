@@ -10,9 +10,21 @@
 
 const url = (path) => window.ApiClient.getUrl(`streamyfin/v1/${path}`);
 
-const readJson = (path) =>
-    window.ApiClient.ajax({ type: "GET", url: url(path), contentType: "application/json" })
-        .then((response) => response.json());
+// What one event row says for its level: its state, and a wait the level stored before,
+// kept as it was since the tab offers none. An empty row says nothing.
+export const eventSaid = (row) => {
+    const enabled = row.querySelector(".sf-event-state").value;
+    const wait = row.dataset.keptWait ?? "";
+    const one = {};
+
+    if (enabled) one.enabled = enabled === "on";
+    if (wait !== "") one.recentEventThreshold = Number(wait);
+    return one;
+};
+
+// How many events a level turns on or off, as its rows show. A wait it kept has no row of
+// its own to show, so it does not count.
+export const setCount = (said) => Object.values(said).filter((one) => one?.enabled !== undefined).length;
 
 // What the server said when it refused a save. ApiClient rejects with the response itself,
 // whose body is the route's sentence written as a JSON string, so the page used to show its
@@ -36,6 +48,21 @@ const send = (type, path, body) =>
         data: body === undefined ? undefined : JSON.stringify(body),
         contentType: "application/json"
     });
+
+// Why the tab did not load, in words an administrator can act on: it used to send them to the
+// server's log, which has nothing about a request that was refused or never left (#322). In
+// this file, and the same in the Application tab's, since shared.js may be what did not load.
+export const whyNotLoaded = (error) => {
+    // ApiClient rejects with the response itself.
+    if (typeof error?.status === "number") {
+        const path = error.url ? new URL(error.url).pathname : "The server";
+        return `${path} answered ${error.status}.${error.status >= 500 ? " The server log has the reason." : ""}`;
+    }
+    if (error instanceof SyntaxError) {
+        return `the browser could not read a script or an answer (${error.message}). An outdated browser does that, and so does a proxy that answers with a page of its own.`;
+    }
+    return `${error?.message ?? error}. The browser's console has more.`;
+};
 
 // Deleting a group takes everyone's membership of it with it, so it asks first. Older
 // dashboards reject a cancelled confirmation rather than resolving false, and a rejection
@@ -106,14 +133,8 @@ export default function (view) {
         const said = {};
 
         for (const row of el("sf-events").children) {
-            const key = row.dataset.event;
-            const enabled = row.querySelector(".sf-event-state").value;
-            const wait = row.querySelector(".sf-wait").value;
-            const one = {};
-
-            if (enabled) one.enabled = enabled === "on";
-            if (wait !== "") one.recentEventThreshold = Number(wait);
-            if (Object.keys(one).length > 0) said[key] = one;
+            const one = eventSaid(row);
+            if (Object.keys(one).length > 0) said[row.dataset.event] = one;
         }
 
         return said;
@@ -129,7 +150,7 @@ export default function (view) {
         }
 
         el("sf-events-count").textContent = changed === 0
-            ? `${Object.keys(now).length || "nothing"} set`
+            ? `${setCount(now) || "nothing"} set`
             : `${changed} changed`;
 
         return changed;
@@ -145,8 +166,12 @@ export default function (view) {
             const title = document.createElement("div");
             const controls = document.createElement("div");
             const state = document.createElement("select");
-            const wait = document.createElement("input");
             const theirs = said?.[one.key] ?? {};
+            // A level's wait is read by nothing: an event waits what the server says. One stored
+            // before is kept as it was, so saving something else on this level does not drop it.
+            if (theirs.recentEventThreshold !== undefined && theirs.recentEventThreshold !== null) {
+                row.dataset.keptWait = String(theirs.recentEventThreshold);
+            }
 
             row.className = "sf-event";
             row.dataset.event = one.key;
@@ -181,16 +206,7 @@ export default function (view) {
             }
             state.value = theirs.enabled === undefined ? "" : (theirs.enabled ? "on" : "off");
 
-            wait.type = "number";
-            wait.min = "0";
-            wait.step = "1";
-            wait.className = "sf-number sf-wait";
-            wait.placeholder = "wait";
-            wait.title = "How long two of the same event wait, in seconds. Empty follows the level above.";
-            wait.setAttribute("aria-label", `How long two of ${one.title} wait, in seconds`);
-            wait.value = theirs.recentEventThreshold ?? "";
-
-            const mark = () => row.classList.toggle("is-set", Boolean(state.value) || wait.value !== "");
+            const mark = () => row.classList.toggle("is-set", Boolean(state.value));
 
             state.addEventListener("change", async () => {
                 // Asked once, when it is turned on, and only for the events that carry
@@ -213,13 +229,8 @@ export default function (view) {
                 updateDock();
             }, { signal: showing.signal });
 
-            wait.addEventListener("input", () => {
-                mark();
-                updateDock();
-            }, { signal: showing.signal });
-
             controls.className = "sf-event-controls";
-            controls.append(state, wait);
+            controls.append(state);
             row.append(text, controls);
             mark();
             host.appendChild(row);
@@ -409,7 +420,7 @@ export default function (view) {
     };
 
     const openUser = async (userId) => {
-        const stored = await readJson(`users/${userId}/settings`);
+        const stored = await shared.readJson(`streamyfin/v1/users/${userId}/settings`);
         const user = users.find((candidate) => candidate.Id === userId);
 
         level = { kind: "user", userId, cultures: level?.cultures };
@@ -474,7 +485,7 @@ export default function (view) {
             if (await action() === false) return;
 
             const was = level.kind === "user" ? level.userId : el("sf-group-name").value.trim();
-            groups = await readJson("groups");
+            groups = await shared.readJson("streamyfin/v1/groups");
             renderScope();
 
             if (level.kind === "user") {
@@ -498,7 +509,7 @@ export default function (view) {
 
         const [form_, allGroups, allEvents, cultures] = await Promise.all([
             shared.readKept("streamyfin/v1/settings/form"),
-            readJson("groups"),
+            shared.readJson("streamyfin/v1/groups"),
             shared.readKept("streamyfin/v1/notifications/events"),
             window.ApiClient.getCultures().catch(() => []),
         ]);
@@ -571,7 +582,7 @@ export default function (view) {
 
         const failed = (error) => {
             console.error(error);
-            setStatus("The targeting screen could not be loaded. The server log has the reason.", true);
+            setStatus(`The targeting screen could not be loaded: ${whyNotLoaded(error)}`, true);
         };
 
         import(window.ApiClient.getUrl("web/configurationpage?name=shared.js")).then(async (loaded) => {

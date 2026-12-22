@@ -2,9 +2,11 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Jellyfin.Plugin.Streamyfin.Db;
 using Jellyfin.Plugin.Streamyfin.PushNotifications;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace Jellyfin.Plugin.Streamyfin.Tests;
@@ -51,6 +53,46 @@ public class DatabaseTests : IDisposable
         Assert.Equal(userId, stored.UserId);
         Assert.Equal(second.Timestamp, stored.Timestamp);
         Assert.Equal(1, _db.TotalDevicesCount());
+    }
+
+    /// <summary>
+    /// The store holds a token to the same bound as the route, so a caller other than the
+    /// route cannot store one longer than any push token whole (#242).
+    /// </summary>
+    [Fact]
+    public void TheStoreRefusesATokenLongerThanAnyPushToken()
+    {
+        var userId = Guid.NewGuid();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => _db.AddDeviceToken(
+            new DeviceToken { DeviceId = Guid.NewGuid(), Token = new string('x', DeviceToken.LongestToken + 1), UserId = userId }));
+        _db.AddDeviceToken(new DeviceToken { DeviceId = Guid.NewGuid(), Token = new string('x', DeviceToken.LongestToken), UserId = userId });
+
+        Assert.Single(_db.GetUserDeviceTokens(userId));
+    }
+
+    /// <summary>
+    /// The store keeps a device's language and server address the way the route does, so a
+    /// caller other than the route cannot store either at any length, or spelled two ways.
+    /// </summary>
+    [Fact]
+    public void TheStoreKeepsALanguageAndAnAddressAsTheRouteDoes()
+    {
+        var userId = Guid.NewGuid();
+        _db.AddDeviceToken(new DeviceToken
+        {
+            DeviceId = Guid.NewGuid(), Token = "ExponentPushToken[long]", UserId = userId,
+            Language = new string('b', 100_000), ServerUrl = "https://" + new string('a', 100_000),
+        });
+        _db.AddDeviceToken(new DeviceToken
+        {
+            DeviceId = Guid.NewGuid(), Token = "ExponentPushToken[plain]", UserId = userId,
+            Language = "fr-fr", ServerUrl = " https://jellyfin.example/ ",
+        });
+
+        var stored = _db.GetUserDeviceTokens(userId).OrderBy(token => token.Token, StringComparer.Ordinal).ToList();
+
+        Assert.Equal([(null, null), ("fr-FR", "https://jellyfin.example")], stored.Select(token => (token.Language, token.ServerUrl)));
     }
 
     /// <summary>
@@ -401,6 +443,41 @@ public class DatabaseTests : IDisposable
     }
 
     /// <summary>
+    /// A server killed while the database was being migrated leaves EF Core's lock in it, and
+    /// EF Core waits for that lock with no limit: the server never finished starting (#329).
+    /// </summary>
+    /// <returns>A task.</returns>
+    [Fact]
+    public async Task AStartKilledWhileMigratingDoesNotBlockTheNextOne()
+    {
+        var deviceId = Guid.NewGuid();
+        _db.AddDeviceToken(new DeviceToken { DeviceId = deviceId, Token = "a", UserId = Guid.NewGuid() });
+        using (var context = _db.CreateContext())
+        {
+            context.Database.ExecuteSqlRaw("""INSERT INTO "__EFMigrationsLock" ("Id", "Timestamp") VALUES (1, '2026-12-13 19:15:31+01:00')""");
+        }
+
+        var reopened = await Task.Run(() => new PluginDatabase(_directory)).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.NotNull(reopened.GetDeviceTokenForDeviceId(deviceId));
+    }
+
+    /// <summary>
+    /// Looking for that lock leaves a new database to EF Core, which turns the write-ahead log
+    /// on only for a file it creates itself.
+    /// </summary>
+    [Fact]
+    public void ANewDatabaseKeepsAWriteAheadLog()
+    {
+        using var connection = new SqliteConnection($"Data Source={_db.DbFilePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode";
+
+        Assert.Equal("wal", command.ExecuteScalar());
+    }
+
+    /// <summary>
     /// Writes rows as they are, the way a version before this one could have left them.
     /// </summary>
     private void Store(params DeviceToken[] rows)
@@ -420,7 +497,7 @@ public class DatabaseTests : IDisposable
         var atTheBound = Guid.NewGuid();
         var pastIt = Guid.NewGuid();
         _db.AddDeviceToken(new DeviceToken { DeviceId = atTheBound, Token = new string('x', DeviceToken.LongestToken), UserId = Guid.NewGuid() });
-        _db.AddDeviceToken(new DeviceToken { DeviceId = pastIt, Token = new string('x', DeviceToken.LongestToken + 1), UserId = Guid.NewGuid() });
+        Store(new DeviceToken { DeviceId = pastIt, Token = new string('x', DeviceToken.LongestToken + 1), UserId = Guid.NewGuid() });
 
         var restarted = new PluginDatabase(_directory);
 
@@ -438,8 +515,9 @@ public class DatabaseTests : IDisposable
     {
         var wide = Guid.NewGuid();
         var cut = Guid.NewGuid();
-        _db.AddDeviceToken(new DeviceToken { DeviceId = wide, Token = string.Concat(Enumerable.Repeat("\U0001F600", (DeviceToken.LongestToken / 2) + 1)), UserId = Guid.NewGuid() });
-        _db.AddDeviceToken(new DeviceToken { DeviceId = cut, Token = "x\0" + new string('x', DeviceToken.LongestToken), UserId = Guid.NewGuid() });
+        Store(
+            new DeviceToken { DeviceId = wide, Token = string.Concat(Enumerable.Repeat("\U0001F600", (DeviceToken.LongestToken / 2) + 1)), UserId = Guid.NewGuid() },
+            new DeviceToken { DeviceId = cut, Token = "x\0" + new string('x', DeviceToken.LongestToken), UserId = Guid.NewGuid() });
 
         // Stored whole, or the start below would have nothing to measure.
         Assert.Equal(DeviceToken.LongestToken + 2, _db.GetDeviceTokenForDeviceId(wide)!.Token.Length);

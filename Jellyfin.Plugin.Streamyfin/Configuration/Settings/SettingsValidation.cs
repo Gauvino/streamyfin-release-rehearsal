@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
 
 namespace Jellyfin.Plugin.Streamyfin.Configuration.Settings;
 
@@ -73,6 +75,20 @@ public static class SettingsValidation
                     address));
             }
 
+            // The Yaml reader takes any number for an enum, and the numbers below are only a
+            // setting's own value, never one inside its block: 3000000 under byKind.cast was
+            // stored, and the app, which reads a key, cast at Auto without a word.
+            if (value is RemotePlaybackQuality { byKind.cast: { } cast } && !Enum.IsDefined(cast))
+            {
+                problems.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} takes one of the qualities the app offers ({1}), and this is {2}.",
+                    descriptor.DisplayName ?? descriptor.Key,
+                    string.Join(", ", typeof(RemoteQuality).GetFields(BindingFlags.Public | BindingFlags.Static)
+                        .Select(field => field.GetCustomAttribute<EnumMemberAttribute>()?.Value ?? field.Name)),
+                    Convert.ToInt64(cast, CultureInfo.InvariantCulture)));
+            }
+
             if (!IsNumber(value))
             {
                 continue;
@@ -127,6 +143,14 @@ public static class SettingsValidation
     /// </remarks>
     public static string? Check(Settings? settings, Settings? before = null)
     {
+        // A document sent with the example text earlier versions stored is a template nobody
+        // filled, and it replaces the whole configuration: taking the text out would take the
+        // server's real value away without a word, so it is refused by name (#279).
+        if (Placeholders.Problem(settings) is { } example)
+        {
+            return example;
+        }
+
         // Before anything else: a document that writes one setting twice and disagrees
         // with itself is refused rather than resolved by precedence, since an
         // administrator who wrote both meant one of them.
@@ -145,7 +169,8 @@ public static class SettingsValidation
     }
 
     /// <summary>
-    /// Trims the settings that are addresses, and writes an empty home as none, in place.
+    /// Trims the settings that are addresses, writes an empty home as none, and takes out
+    /// the example text earlier versions stored, in place.
     /// </summary>
     /// <param name="settings">The settings, which may be null.</param>
     /// <remarks>
@@ -161,6 +186,9 @@ public static class SettingsValidation
         }
 
         Sections.EmptyAsNone(settings);
+
+        // Stored by a version up to 0.68.1.0 where a value goes, and served as one (#279).
+        Placeholders.TakeOut(settings);
 
         foreach (var descriptor in SettingsSchema.Descriptors)
         {

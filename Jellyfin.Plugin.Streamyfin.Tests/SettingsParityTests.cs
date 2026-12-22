@@ -85,6 +85,8 @@ public class SettingsParityTests
     /// </remarks>
     private static readonly Dictionary<string, string> DeclaredAheadOfTheApp = new(StringComparer.Ordinal)
     {
+        ["enablePlayerGestures"] =
+            "streamyfin/streamyfin#2440 adds the master switch over the player's gestures and reads it.",
         ["nextEpisodesDeleteAnyDownload"] = NextEpisodes,
         ["nextEpisodesDownloadCount"] = NextEpisodes,
         ["nextEpisodesNetwork"] = NextEpisodes,
@@ -116,6 +118,10 @@ public class SettingsParityTests
             + "only to carry it over: migrateStillWatchingSetting turns the plugin's count "
             + "into the first preset with at least as many episodes, and an administrator's lock on it beats an unlocked "
             + "preset. The 0.55 apps in the field read nothing else to cap auto play.",
+        ["enableH265ForChromecast"] =
+            "The app 0.56 casts through Jellyfin's own receiver (streamyfin#2075), which runs the "
+            + "playback negotiation itself, and dropped the switch with its two Chromecast device "
+            + "profiles. The 0.55 apps in the field still build the profile from it.",
     };
 
     /// <summary>
@@ -719,6 +725,34 @@ public class SettingsParityTests
     }
 
     /// <summary>
+    /// A key kept for the apps in the field declares their default, when it declares one.
+    /// </summary>
+    /// <remarks>
+    /// The manifest no longer has the key, so <see cref="ADeclaredDefaultEqualsTheAppsOwn"/> no
+    /// longer compares it, and the apps in the field still apply an unlocked default. This holds
+    /// the declared default to the one <see cref="AppDefaults"/> keeps for them.
+    /// </remarks>
+    [Fact]
+    public void AKeyKeptForTheAppsInTheFieldDeclaresTheirDefault()
+    {
+        var settings = PluginConfiguration.DefaultSettings();
+
+        var disagreements = KeptForAppsInTheField.Keys
+            .Where(key => AppDefaults.For(key) is not null)
+            .Select(key => Disagreement(
+                new ManifestEntry(key, "kept", AppDefaults.For(key)!.Value, true, null, default, null),
+                key,
+                DeclaredAt(settings, key).Value))
+            .OfType<string>()
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.True(
+            disagreements.Length == 0,
+            "Kept for the apps in the field, with a default that is not theirs:\n  " + string.Join("\n  ", disagreements));
+    }
+
+    /// <summary>
     /// A key kept for the apps in the field is stale from both sides.
     /// </summary>
     [Fact]
@@ -1011,6 +1045,22 @@ public class SettingsParityTests
             new SerializationHelper().GetAppJsonSerializerOptions());
 
         Assert.Equal(expected, written);
+    }
+
+    /// <summary>
+    /// Max reaches the app by its key, as the app's Max has no number of its own, and the
+    /// apps without Auto read it the same way. Every other quality goes out as its number.
+    /// Stored, Max is the largest number, which a build rolled back to reads and sends on as a
+    /// cap no stream reaches, where 0 would be a cap Jellyfin raises to 64 kb/s.
+    /// </summary>
+    [Fact]
+    public void MaxGoesToTheAppByItsKeyAndIsStoredAsANumber()
+    {
+        var serialization = new SerializationHelper();
+
+        Assert.Equal("\"Max\"", JsonSerializer.Serialize(Bitrate.Max, serialization.GetAppJsonSerializerOptions()));
+        Assert.Equal("4000000", JsonSerializer.Serialize(Bitrate._4MB, serialization.GetAppJsonSerializerOptions()));
+        Assert.Equal("2147483647", JsonSerializer.Serialize(Bitrate.Max, serialization.GetJsonSerializerOptions()));
     }
 
     /// <summary>
