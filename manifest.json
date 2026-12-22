@@ -14,7 +14,7 @@
                 "targetAbi": "12.0.0.0",
                 "sourceUrl": "https://github.com/Gauvino/streamyfin-release-rehearsal/releases/download/0.71.0.9/streamyfin-0.71.0.9-jf12.zip",
                 "checksum": "d3f24d7ead1d207c4779244dffb568e3",
-                "timestamp": "2026-12-22T09:35:20Z"
+                "timestamp": "2026-12-22T09:36:08Z"
             },
             {
                 "version": "0.71.0.9",
@@ -22,7 +22,7 @@
                 "targetAbi": "10.11.9.0",
                 "sourceUrl": "https://github.com/Gauvino/streamyfin-release-rehearsal/releases/download/0.71.0.9/streamyfin-0.71.0.9-jf11.zip",
                 "checksum": "1d1380d719325419b76dd073f823f578",
-                "timestamp": "2026-12-22T09:35:19Z"
+                "timestamp": "2026-12-22T09:36:07Z"
             },
             {
                 "version": "0.70.1.0",
