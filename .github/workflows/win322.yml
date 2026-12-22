@@ -1,0 +1,33 @@
+name: win322
+on: { push: { branches: [win-322] } }
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { culture: [en-US, it-IT, tr-TR] } }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - name: download
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://repo.jellyfin.org/files/server/windows/latest-stable/amd64/jellyfin_12.4-amd64.zip -OutFile server.zip
+          Invoke-WebRequest https://github.com/streamyfin/jellyfin-plugin-streamyfin/releases/download/0.70.1.0/streamyfin-0.70.1.0-jf12.zip -OutFile plugin.zip
+          tar -xf server.zip
+          New-Item -ItemType Directory -Force data/plugins/Streamyfin_0.70.1.0 | Out-Null
+          tar -xf plugin.zip -C data/plugins/Streamyfin_0.70.1.0
+          Set-Culture ${{ matrix.culture }}
+      - name: serve and ask
+        run: |
+          $root = (Get-Location).Path
+          $p = Start-Process jellyfin/jellyfin.exe -PassThru -RedirectStandardOutput out.log -RedirectStandardError err.log -ArgumentList '--datadir',"$root/data",'--cachedir',"$root/cache",'--logdir',"$root/log",'--webdir',"$root/jellyfin/jellyfin-web"
+          foreach ($i in 1..90) { if ((Get-Content out.log -Raw -ErrorAction SilentlyContinue) -match 'Startup complete') { break }; Start-Sleep 1 }
+          "culture $((Get-Culture).Name), started after $i s"
+          foreach ($u in 'streamyfin/config/schema','web/configurationpage?name=Application.js','web/configurationpage?name=shared.js','web/configurationpage?name=js-yaml.js','web/configurationpage?name=settings-form.js','streamyfin/config/default') {
+            curl.exe -s -o body.txt -w "%{http_code} %{content_type} %{size_download} $u`n" "http://localhost:8096/$u"
+            (Get-Content body.txt -Raw).Substring(0, [Math]::Min(90, (Get-Item body.txt).Length)) -replace '\s+', ' '
+          }
+          '--- log'
+          Select-String -Path out.log -Pattern 'Loaded plugin: .?Streamyfin|\[ERR\]|\[FTL\]|Malfunction' -Context 0,6 | ForEach-Object { $_.ToString() } | Select-Object -First 60
+          Get-Content err.log -TotalCount 20
+          Stop-Process -Id $p.Id
