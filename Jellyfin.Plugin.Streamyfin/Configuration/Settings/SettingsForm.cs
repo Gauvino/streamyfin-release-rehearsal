@@ -57,7 +57,7 @@ public enum SettingsControl
 /// <summary>
 /// One choice in a dropdown.
 /// </summary>
-/// <param name="Value">What is stored. Null is a real choice, used for "no cap".</param>
+/// <param name="Value">What is stored. Null is a real choice, the app's own default, as the playback quality's Auto.</param>
 /// <param name="Label">What the administrator reads.</param>
 public sealed record SettingsChoice(
     [property: JsonPropertyName("value")] string? Value,
@@ -86,6 +86,10 @@ public sealed record SettingsChoice(
 /// The app's own value for the setting, which Reset puts back where the plugin declares no
 /// default of its own. Left out when the app has none; a null here is a real value.
 /// </param>
+/// <param name="ServerDefault">
+/// What the server does with the field left empty, said in the empty field. Left out when
+/// an empty field has nothing to say.
+/// </param>
 public sealed record SettingsFormField(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("category")] string? Category,
@@ -103,7 +107,8 @@ public sealed record SettingsFormField(
     [property: JsonPropertyName("probe")] string? Probe,
     [property: JsonPropertyName("address")] bool Address,
     [property: JsonPropertyName("parts")] IReadOnlyList<SettingsFormField>? Parts = null,
-    [property: JsonPropertyName("appDefault"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? AppDefault = null);
+    [property: JsonPropertyName("appDefault"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? AppDefault = null,
+    [property: JsonPropertyName("serverDefault"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? ServerDefault = null);
 
 /// <summary>
 /// The admin form, described in C# rather than inferred from a schema in the browser.
@@ -290,7 +295,8 @@ public static class SettingsForm
     ///
     /// <para>
     /// A nullable enum keeps null as its first choice. Only the playback quality is one
-    /// today, where null is the app's "Max", meaning no cap. P3.1 could not express that:
+    /// today, where null leaves the app its own default, Auto; Max, no cap, is a member of
+    /// its own, which the earlier versions offered as that null. P3.1 could not express that:
     /// json-editor labels a null entry "null" however its title is set, so the schema had
     /// to encode it as an empty string and the page had to turn the empty string back into
     /// null on the way out. Drawing the control ourselves, null is simply a choice.
@@ -302,7 +308,7 @@ public static class SettingsForm
 
         if (acceptsNull)
         {
-            choices.Add(new SettingsChoice(null, "Max"));
+            choices.Add(new SettingsChoice(null, "Auto"));
         }
 
         foreach (var member in enumType.GetFields(BindingFlags.Public | BindingFlags.Static))

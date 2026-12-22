@@ -226,6 +226,64 @@ public class VisibleLibrariesTests
     }
 
     /// <summary>
+    /// Whatever is worked out for one caller stays out of the configuration the server keeps
+    /// in memory, which every caller is served from: the whole of it is the same after two
+    /// people who see different libraries, whoever comes first, and each is served the same
+    /// either way (#245).
+    /// </summary>
+    /// <param name="aliceFirst">Who asks first.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhatOneCallerIsServedStaysOutOfTheCachedConfiguration(bool aliceFirst)
+    {
+        var serialization = new SerializationHelper();
+        // Each rule that depends on the caller has something to do here: a section on each
+        // library, an engine without its server, the keys a block is built from.
+        var settings = HomeOf(
+            LatestIn("Private", Private.ToString("N")),
+            CustomWith("Kids", "ParentId", Kids.ToString("N")),
+            ItemsIn("Everything", null));
+        settings.searchEngine = new Lockable<SearchEngine> { value = SearchEngine.Streamystats, locked = true };
+        settings.jellyseerrServerUrl = new Lockable<string> { value = "https://seerr.example.org" };
+        settings.jellyseerrApiKey = new Lockable<string> { value = "secret" };
+        var cached = new Config { settings = settings };
+
+        // The kinds and the order are filled in by the first read of all, for everyone.
+        _resolution.ForCaller(cached, null, null, isElevated: true);
+        var before = serialization.SerializeToJson(cached);
+
+        // Alice's group gives the engine its server, so the two differ by more than the home.
+        var group = new SettingsGroup
+        {
+            Id = Guid.NewGuid(),
+            SettingsJson = serialization.SerializeToJson(new Settings { streamyStatsServerUrl = new Lockable<string> { value = "https://stats.example.org" } })
+        };
+        Config ForAlice() => _resolution.ForCaller(cached, [group], null, isElevated: false, canOpen: KidsOnly);
+        Config ForBob() => _resolution.ForCaller(cached, null, null, isElevated: false, canOpen: folder => folder == Private);
+
+        Config alice, bob;
+        if (aliceFirst)
+        {
+            alice = ForAlice();
+            Assert.Equal(before, serialization.SerializeToJson(cached));
+            bob = ForBob();
+        }
+        else
+        {
+            bob = ForBob();
+            Assert.Equal(before, serialization.SerializeToJson(cached));
+            alice = ForAlice();
+        }
+
+        Assert.Equal(before, serialization.SerializeToJson(cached));
+        Assert.Equal(new[] { "Kids", "Everything" }, Titles(alice.settings));
+        Assert.Equal(SearchEngine.Streamystats, alice.settings!.searchEngine!.value);
+        Assert.Equal(new[] { "Private", "Everything" }, Titles(bob.settings));
+        Assert.Equal(SearchEngine.Jellyfin, bob.settings!.searchEngine!.value);
+    }
+
+    /// <summary>
     /// What is served keeps the order the administrator set, with each section still
     /// carrying the position it has for everyone.
     /// </summary>
@@ -377,19 +435,29 @@ public class VisibleLibrariesTests
     }
 
     /// <summary>
-    /// A message counting a season's episodes is not sent when one of them cannot be read
-    /// back, since it names that episode all the same and nothing can say who may open it.
+    /// A message counting a season's episodes counts the ones it can read back, and nothing
+    /// else: an episode gone since it came, deleted or replaced by a new file, is neither counted
+    /// nor checked against anybody, and the rest are still announced.
     /// </summary>
+    /// <remarks>
+    /// Found by the fourth review of #294. One episode gone used to keep the whole batch from
+    /// going, which a batch held for its show's id made likelier: a repack of one episode, which
+    /// Jellyfin removes and adds again, lost the announcement of every other.
+    /// </remarks>
     [Fact]
-    public void AMessageNamingAnEpisodeThatCannotBeReadIsNotSent()
+    public void AMessageCountsTheEpisodesStillThere()
     {
         var season = new Seen(Alice);
         var episode = new Seen(Alice);
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
 
-        Assert.Null(ItemAddedService.EverythingNamed(season, [first, second], id => id == first ? episode : null));
-        Assert.Equal([season, episode], ItemAddedService.EverythingNamed(season, [first], _ => episode));
+        var still = ItemAddedService.StillThere(season, [first, second], id => id == first ? episode : null);
+
+        Assert.NotNull(still);
+        Assert.Equal([season, episode], still.Value.Named);
+        Assert.Equal([first], still.Value.Episodes);
+        Assert.Null(ItemAddedService.StillThere(season, [first, second], _ => null));
     }
 
     private static User Account() => new("zz-test", "provider", "reset");

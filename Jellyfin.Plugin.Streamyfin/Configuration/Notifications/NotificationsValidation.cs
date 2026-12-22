@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json.Serialization;
+using Jellyfin.Plugin.Streamyfin.Configuration.Settings;
 
 namespace Jellyfin.Plugin.Streamyfin.Configuration.Notifications;
 
@@ -16,6 +18,12 @@ namespace Jellyfin.Plugin.Streamyfin.Configuration.Notifications;
 /// </remarks>
 public static class NotificationsValidation
 {
+    /// <summary>
+    /// The longest wait the server can count, in seconds: a <see cref="System.TimeSpan"/> holds
+    /// no more.
+    /// </summary>
+    internal const double LongestWait = 922_337_203_685;
+
     /// <summary>
     /// The reason these events cannot be stored, if there is one.
     /// </summary>
@@ -35,6 +43,8 @@ public static class NotificationsValidation
             problems.Add(wording);
         }
 
+        problems.AddRange(OutOfBounds(notifications));
+
         foreach (var eventProperty in typeof(Notifications).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
             if (eventProperty.GetValue(notifications) is not NotificationConfiguration block)
@@ -48,16 +58,57 @@ public static class NotificationsValidation
                 continue;
             }
 
-            if (threshold < 0 || double.IsNaN(threshold.Value) || double.IsInfinity(threshold.Value))
+            var key = NotificationsForm.KeyOf(eventProperty);
+            var waits = eventProperty.GetCustomAttribute<RecentEventWaitAttribute>() is not null;
+
+            // The configuration is stored as JSON, which cannot hold a wait that is not a
+            // number, so that is refused on every event. A negative one is refused only where
+            // the event reads it: the others are not drawn, and one restored from a backup
+            // would refuse every save with nowhere to fix it.
+            if (double.IsNaN(threshold.Value) || double.IsInfinity(threshold.Value) || (waits && threshold < 0))
             {
-                var key = NotificationsForm.KeyOf(eventProperty);
                 problems.Add(string.Create(
                     CultureInfo.InvariantCulture,
                     $"{key}.recentEventThreshold is {threshold.Value}. A wait is a number of seconds, so it starts at 0."));
             }
+            else if (waits && threshold > LongestWait)
+            {
+                problems.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{key}.recentEventThreshold is {threshold.Value}, longer than the server can count. A wait is at most {LongestWait} seconds."));
+            }
         }
 
         return problems.Count == 0 ? null : string.Join(" ", problems);
+    }
+
+    // Every field of an event that declares its bounds, held to them: the page draws the same
+    // bounds from the same attribute, so the two cannot disagree (#289).
+    private static IEnumerable<string> OutOfBounds(Notifications notifications)
+    {
+        foreach (var eventProperty in typeof(Notifications).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (eventProperty.GetValue(notifications) is not NotificationConfiguration block)
+            {
+                continue;
+            }
+
+            foreach (var field in block.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (field.GetCustomAttribute<BoundsAttribute>() is not { } bounds || field.GetValue(block) is not double value)
+                {
+                    continue;
+                }
+
+                if (!double.IsFinite(value) || value < bounds.Minimum || value > bounds.Maximum)
+                {
+                    var name = field.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? field.Name;
+                    yield return string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{NotificationsForm.KeyOf(eventProperty)}.{name} is {value}. It takes a number of seconds from {bounds.Minimum} to {bounds.Maximum}.");
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -89,9 +140,13 @@ public static class NotificationsValidation
                 continue;
             }
 
+            // Nothing reads a level's wait: an event waits what the server says. The Targeting
+            // tab draws no field for it, so a negative one a level kept is left alone rather
+            // than refusing every save of that level. It is still stored as JSON, which cannot
+            // hold one that is not a number.
             var wait = targeting?.RecentEventThreshold;
 
-            if (wait is not null && (wait < 0 || double.IsNaN(wait.Value) || double.IsInfinity(wait.Value)))
+            if (wait is not null && (double.IsNaN(wait.Value) || double.IsInfinity(wait.Value)))
             {
                 problems.Add(string.Create(
                     CultureInfo.InvariantCulture,

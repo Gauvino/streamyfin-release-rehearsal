@@ -40,7 +40,7 @@ all pick it up with no further change.
 **50 of the 52 are decided as declarable.** Two are not. One of the 50,
 `downloadQuality`, needs a matching app change before it can land, for the reason
 given under the type rules below. These are the first study's numbers, on the 52
-settings the app had then; the manifest records 97 now, and the keys taken out since are
+settings the app had then; the manifest records the app's keys of today, and the keys taken out since are
 under "Six keys left again" and "The app 0.56" below.
 
 `playbackSpeedPerMedia` and `playbackSpeedPerShow` stay out. They are not
@@ -124,7 +124,10 @@ treatment for the simpler reason that the app has no default for them either.
   `tvTypographyScale`, `subtitleAlignX` and `subtitleAlignY` each need a C# enum
   whose member names are the strings the app compares against. `inactivityTimeout`
   is an enum too, but the app compares it as a number, so it joins `OrientationLock`
-  and `Bitrate` in the number converters `SerializationHelper` registers. `SubtitlePlaybackMode` keeps
+  and `Bitrate` in the number converters `SerializationHelper` registers. `Bitrate.Max`
+  is stored as the largest `int` and reaches the app by its key, `Max`, since the app's Max has
+  no number of its own. A build rolled back to sends that number, which the app takes as a cap
+  no stream reaches, where 0 would be a cap Jellyfin's transcoding raises to 64 kb/s; the empty value leaves the app its default, Auto. `SubtitlePlaybackMode` keeps
   one for storage only: the regenerated manifest showed the app compares the SDK's
   strings for it (below), so what the app receives carries the member name, while
   what the plugin stores keeps the number every earlier build reads.
@@ -172,6 +175,41 @@ limit there and reads as Disabled in 0.56, and a lock on the count wins over a p
 unlocked, which both descriptions say. `autoPlayEpisodeCount` left the app at the same time,
 and its entry in `NotDeclared` went with it, leaving five.
 
+Two more changes reached the app's develop before 0.56 shipped, and the weekly App parity workflow
+(`.github/workflows/app-parity.yml`) found them on 2026-10-26. `confirmBeforeStoppingPlayback`
+(streamyfin#2317) decides whether Back asks "Stop playback?" before leaving the player on Apple TV
+and Android TV; the apps before it always ask. It is declared without a default, like the four
+above. `enableH265ForChromecast` left the app with its two Chromecast device profiles when casting
+moved to Jellyfin's own receiver (streamyfin#2075), which runs the playback negotiation itself. The
+0.55 apps in the field still pick their profile from it, so it joins `maxAutoPlayEpisodeCount` in
+`KeptForAppsInTheField`. Unlike that one it has a declared default, their `false`, which the manifest
+no longer checks, so a test holds it to the one `AppDefaults` keeps for them.
+
+**Auto's rows and the refresh rate, app 0.56.** `autoBitrateRatio`, `autoBitrateTtlMinutes`,
+`autoBitrateInNetworkMin` and `autoBitrateAdapt` came with Auto (streamyfin#2388, #2482), the four
+rows the app puts under the default quality, and `matchRefreshRate` with the refresh rate matching
+of the Android TV native player (streamyfin#2418). All five are declared without a default, like
+the other keys of the app 0.56, so the app keeps its own, 0.7, 60 minutes, 140 Mb/s, on and off,
+until an administrator sets one. The app offers a few values of the three numbers and takes any
+other, so the bounds are wider than its lists: a share from 0.1 to 1, 5 to 1440 minutes, and a
+floor up to 2000 Mb/s, in steps of 1 Mb/s. The app greys only `autoBitrateAdapt` when it is
+locked: its three lists stay open, and a value picked there changes nothing, as the app drops a
+write to a locked key. The same manifest says the app reads an empty `defaultBitrate` as Auto,
+which the plugin serves since #305.
+
+**Audiobooks, streamyfin#2532.** The app's audiobook player came with five settings on an
+Audiobooks page of its own, after Music: `audiobookSkipBackSeconds`, `audiobookSkipForwardSeconds`,
+`audiobookPlaybackRate` and `audiobookAutoRewind` in its Playback group, `audiobookCacheNextPart` in
+Downloads and cache. The plugin gives them the same section, after Music, with the same two groups.
+All five are declared without a default, so the app keeps its own, 15 and 30 seconds, a speed of 1,
+on and on, until an administrator sets one. The bounds are the ends of the app's lists: 5 to 60
+seconds in steps of 5, which holds its 5, 10, 15, 30, 45 and 60, and a speed of 0.5 to 3 in steps of
+0.05, which holds its 0.9 and 1.25. The app takes a value off its lists, and its page then ticks
+none of its choices. Locked, the app greys the five rows of its page. The player's own speed menu
+stays open: a speed picked there plays, and is not kept, as the app drops a write to a locked key.
+The next part is cached ahead only online and only when it is at most 200 MB and half the audio
+cache, `audioMaxCacheSizeMB`.
+
 **Ahead of the app: next episodes.** `nextEpisodesDownloadCount`, `nextEpisodesNetwork` and
 `nextEpisodesDeleteAnyDownload` are declared for streamyfin#2275, before the app reads them, so
 the manifest leaves them out and `DeclaredAheadOfTheApp` names that pull request. They ship no
@@ -180,6 +218,26 @@ person's own settings, the apps that do not read the key included. The count is 
 turned on from now on starts with, and a series keeps its own after that, locked or not. Wi-Fi
 only is the network's member 0, the app's default, so a lock written without a value is that
 one. Once the app reads the keys, the parity tests ask for the entry to go.
+
+**Ahead of the app: the player gestures master switch.** `enablePlayerGestures` is declared
+for streamyfin#2440, which adds a switch above the six gesture switches, before the app reads it,
+so it is in `DeclaredAheadOfTheApp` under that pull request and ships no default, like the next
+episodes keys. Locked off, it stops every gesture whatever their own switches say, and the app
+keeps those switches' values for when it is turned back on. It completes the gestures declared
+above rather than replacing them: an administrator who locks the six on still needs this one
+locked too, or a user can turn every gesture off with it.
+
+**Remote playback quality, streamyfin#2572.** `remotePlaybackQuality` is the quality a cast
+plays at: one per kind of receiver in `byKind`, one per receiver in `byTarget`, keyed by the id
+this device's discovery lists, and `known`, the receivers this device connected to, which its
+settings page lists. The last two belong to one device, so the plugin declares `byKind` alone, and
+of it `cast`, the one kind the app's page offers a quality for, as the keys the app stores: `Auto`,
+`Max`, `8 Mb/s` down to `250 Kb/s`. Since streamyfin#2580 the app applies it only when locked: an
+unlocked value would be written over the device's own receivers, so the app never seeds it, and
+its default is never empty, so it is never a fallback either. Locked, it is applied on top when
+the app reads its settings, `byTarget` and `known` read as empty, and the device's own come back
+once it is unlocked. No default, so nothing changes until an administrator locks one. The form
+offers no control for the object: it is written on the Yaml tab, as `byKind.cast`.
 
 ## The manifest, and the test that reads it
 

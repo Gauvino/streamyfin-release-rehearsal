@@ -34,17 +34,6 @@ public class SerializationHelper
     private readonly ISerializer _yamlSerializer;
     private readonly NewtonsoftJsonSerializer _jsonSerializer;
 
-    // YamlDotNet 16.0.0 fills a cache that is not safe for concurrent writes the first time
-    // its serializer, or its deserializer, meets a type; each of the two keeps its own. The
-    // controller's helper is shared by every request, so calls that arrived together after
-    // a restart, the dashboard asking for config/default and config/yaml from its tabs,
-    // corrupted it: those reads answered 500, sometimes until the next restart, and a save
-    // came back with an error. One gate per object, since a cache belongs to one instance.
-    // YamlDotNet 16.1.0 made the cache concurrent (aaubry/YamlDotNet#920); the gates can go
-    // once the plugin is past 16.0.0.
-    private readonly object _yamlSerializerGate = new();
-    private readonly object _yamlDeserializerGate = new();
-
     public SerializationHelper()
     {
         _yamlSerializer = new SerializerBuilder()
@@ -59,6 +48,9 @@ public class SerializationHelper
             // well, which is how seerrServerUrl stopped being ignored in silence, and the
             // document still comes back written under one name per setting.
             .WithTypeInspector(inner => new AliasingTypeInspector(inner))
+            // Yaml allows a key once per mapping. Without the check the last one won and the
+            // first was dropped in silence, so a block pasted twice undid itself (#266).
+            .WithDuplicateKeyChecking()
             .Build();
 
         _jsonSerializer = NewtonsoftJsonSerializer.CreateDefault();
@@ -77,7 +69,7 @@ public class SerializationHelper
         var options = new JsonSerializerOptions(JsonDefaults.Options);
 
         // Jellyfin's options omit a null when writing, so a setting whose value is null,
-        // the playback quality's "no cap", left the document without its value key. Read
+        // the playback quality's Auto (Max until 0.70.1), left the document without its value key. Read
         // back, that tripped the required value on Lockable<T> and threw, the tolerant
         // read answered null, and a whole targeting level came back empty: a group set to
         // Max looked saved until the page was reopened and gave its members nothing.
@@ -113,9 +105,10 @@ public class SerializationHelper
     /// The options every JSON the app receives is written with.
     /// </summary>
     /// <remarks>
-    /// The stored form, except for two things. The subtitle mode goes out by name: the app
+    /// The stored form, except for three things. The subtitle mode goes out by name: the app
     /// compares the SDK's strings for it, so the number never matched, and a mode an
-    /// administrator locked did nothing. And Seerr goes out as its block only, without the
+    /// administrator locked did nothing. The playback quality's Max goes out by its key, as the
+    /// app's Max has no number of its own. And Seerr goes out as its block only, without the
     /// three flat keys it is stored under. Public because the parity test compares a
     /// declared default against what the app reads, and it has to compare the written form.
     /// Comparing CLR values would pass for an enum written as a number where the app
@@ -125,6 +118,10 @@ public class SerializationHelper
     {
         var options = GetJsonSerializerOptions();
         options.Converters.Remove(options.Converters.OfType<JsonNumberEnumConverter<SubtitlePlaybackMode>>().Single());
+
+        // Max reaches the app by its key: the app's Max has no number of its own.
+        options.Converters.Remove(options.Converters.OfType<JsonNumberEnumConverter<Bitrate>>().Single());
+        options.Converters.Insert(0, new AppBitrateConverter());
 
         // Seerr reaches the app as its block only (P6.1). The flat keys stay in storage and in
         // the YAML, where an administrator may still write them, and Project builds the block
@@ -298,10 +295,7 @@ public class SerializationHelper
     /// </summary>
     public string SerializeToYaml<T>(T item)
     {
-        lock (_yamlSerializerGate)
-        {
-            return _yamlSerializer.Serialize(item);
-        }
+        return _yamlSerializer.Serialize(item);
     }
     
     /// <summary>
@@ -333,10 +327,7 @@ public class SerializationHelper
     /// </summary>
     public T Deserialize<T>(string value)
     {
-        lock (_yamlDeserializerGate)
-        {
-            return _deserializer.Deserialize<T>(value);
-        }
+        return _deserializer.Deserialize<T>(value);
     }
 
     /// <summary>
@@ -446,6 +437,33 @@ public class SerializationHelper
 
             InputAttrs = inputAttrs;
             ContainerAttrs = containerAttrs;
+        }
+    }
+
+    /// <summary>
+    /// Writes a playback quality the way the app reads it: by its number, as the app compares
+    /// its qualities by value, and Max by its key, as the app's Max has no number.
+    /// </summary>
+    private sealed class AppBitrateConverter : System.Text.Json.Serialization.JsonConverter<Bitrate>
+    {
+        private const string MaxKey = "Max";
+
+        /// <inheritdoc />
+        public override Bitrate Read(ref Utf8JsonReader reader, System.Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String && reader.GetString() == MaxKey
+                ? Bitrate.Max
+                : (Bitrate)reader.GetInt32();
+
+        /// <inheritdoc />
+        public override void Write(Utf8JsonWriter writer, Bitrate value, JsonSerializerOptions options)
+        {
+            if (value == Bitrate.Max)
+            {
+                writer.WriteStringValue(MaxKey);
+                return;
+            }
+
+            writer.WriteNumberValue((int)value);
         }
     }
 }

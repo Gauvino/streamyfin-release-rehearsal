@@ -38,10 +38,10 @@ const FIELDS = [
     field("defaultBitrate", "Select", {
         group: "Quality",
         title: "Default playback quality",
-        // The "no cap" choice as the server actually sends it: Jellyfin's JSON options
+        // The Auto choice, the app's own default, as the server actually sends it: Jellyfin's JSON options
         // omit a null, so the option arrives with no value key at all rather than with
         // a null one. A fixture that spelled it out would test a shape nothing sends.
-        options: [{ label: "Max" }, { value: "_1MB", label: "1 MB" }, { value: "_2MB", label: "2 MB" }],
+        options: [{ label: "Auto" }, { value: "Max", label: "Max" }, { value: "_1MB", label: "1 MB" }, { value: "_2MB", label: "2 MB" }],
     }),
     field("jellyseerrServerUrl", "Text", { category: "Plugins", group: "Jellyseerr", title: "Seerr server" }),
     field("jellyseerrApiKey", "Secret", { category: "Plugins", group: "Jellyseerr", title: "Seerr API key", description: "**Warning** every user can read it" }),
@@ -181,7 +181,7 @@ describe("createForm", () => {
         const { mount, form } = mountForm({ defaultBitrate: { value: "_2MB", locked: false } });
         const select = control(mount, "defaultBitrate");
 
-        expect([...select.options].map((option) => option.textContent)).toEqual(["Max", "1 MB", "2 MB"]);
+        expect([...select.options].map((option) => option.textContent)).toEqual(["Auto", "Max", "1 MB", "2 MB"]);
         expect(select.value).toBe("_2MB");
 
         change(select, (el) => { el.value = ""; });
@@ -263,6 +263,15 @@ describe("createForm", () => {
         expect(form.toSettings().home).toEqual({ value: stored.value, locked: true });
     });
 
+    test("a composite setting with no tab of its own is sent to the Yaml tab", () => {
+        const quality = field("remotePlaybackQuality", "Composite", { group: "Quality", title: "Chromecast quality" });
+        const { mount } = mountForm({}, { fields: [quality] });
+
+        const link = row(mount, "remotePlaybackQuality").querySelector(".sf-note a");
+        expect(link.getAttribute("href")).toBe("#/configurationpage?name=Yaml");
+        expect(row(mount, "remotePlaybackQuality").textContent).not.toContain("Home tab");
+    });
+
     test("a composite setting with no stored value cannot be turned on here", () => {
         const { mount } = mountForm();
 
@@ -302,6 +311,22 @@ describe("createForm", () => {
         expect(form.dirtyCount()).toBe(0);
         stateButton(mount, "forwardSkipTime", "free").click();
         expect(form.dirtyCount()).toBe(1);
+    });
+
+    // The page marks the form saved when the server answers, and a change made while the
+    // save was on its way was marked saved with it, though nothing had sent it.
+    test("markSaved with what was sent keeps a change made since unsaved", () => {
+        const { mount, form } = mountForm();
+
+        stateButton(mount, "forwardSkipTime", "locked").click();
+        const sent = form.saving();
+        change(control(mount, "enableDoubleTapToSeek"), (el) => { el.checked = true; });
+        form.markSaved(sent);
+
+        expect(form.dirtyCount()).toBe(1);
+        form.reset();
+        expect(pressed(mount, "forwardSkipTime")).toBe("locked");
+        expect(pressed(mount, "enableDoubleTapToSeek")).toBe("free");
     });
 
     test("search keeps the rows whose title, key or description match, and hides empty cards", () => {
@@ -460,10 +485,10 @@ describe("createForm", () => {
         expect(toggle.title).toBe("");
     });
 
-    // Jellyfin's JSON options omit a null, so the "no cap" choice arrives with no value
+    // Jellyfin's JSON options omit a null, so the Auto choice arrives with no value
     // key. Compared strictly against null it looked like no such choice existed, and a
     // quality set to Max was held invalid with "Choose a value".
-    test("the no cap choice is a real answer, not a missing one", () => {
+    test("the Auto choice is a real answer, not a missing one", () => {
         const { mount, form } = mountForm({ defaultBitrate: { value: "_2MB", locked: false } });
 
         change(control(mount, "defaultBitrate"), (el) => { el.value = ""; });
@@ -858,7 +883,7 @@ describe("putting a setting back to the app's default", () => {
         expect(reset(mount, "enableHorizontalSwipeSkip").hidden).toBe(true);
     });
 
-    // A null is a real default: the bitrate's is no cap.
+    // A null is a real default: the bitrate's is Auto.
     test("takes a null the app sends as the default it is", () => {
         const fields = [field("defaultBitrate", "Select", { title: "Bitrate", options: [{ value: null, label: "Max" }, { value: "_8MB", label: "8 Mb/s" }], appDefault: null })];
         const mount = document.createElement("div");
@@ -1479,6 +1504,14 @@ describe("testing an address", () => {
         expect(askingFailed({ body: '{"title":"One or more validation errors occurred."}' }))
             .toBe("The server could not be asked.");
         expect(askingFailed(new Error("network"))).toBe("The server could not be asked.");
+    });
+
+    // ASP.NET writes the sentence as JSON, escaping what it likes. Taking the quotes off only
+    // left the escapes on screen, where the Targeting page reads the same sentence whole (#242).
+    test("a refusal with characters the server escaped reads as written", () => {
+        expect(askingFailed({ body: '"It\\u2019s \\"Marlin\\" at\\u00a0that address."' }))
+            .toBe("It\u2019s \"Marlin\" at\u00a0that address.");
+        expect(askingFailed({ body: "Bad Gateway" })).toBe("The server could not be asked.");
     });
 
     test("a version is shown whole, since the server is what bounds it", () => {

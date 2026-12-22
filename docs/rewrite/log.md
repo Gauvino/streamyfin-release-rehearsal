@@ -8,14 +8,388 @@ three months can catch up without reading a pull request thread.
 Append an entry whenever something lands or a decision is taken. A decision that
 lives only in a comment thread is a decision nobody will find.
 
+## 2026-11-26, 0.70.1.0 released
+
+develop's head, 643692f, went to main as a fast-forward, with no merge commit, so main's tree was
+develop's. Create release, with 0.70.1.0 typed in since the computed number would have been 0.71.0.0,
+published both builds. The manifest's two entries carry the zips' checksums, `targetAbi` 10.11.9.0 and
+12.0.0.0, and a fresh Jellyfin 10.11.11 and 12.4 each installed its own build from the catalogue and
+loaded it, with Auto, Max and the five new settings in the form. The release commit came back to
+develop as a fast-forward too. `release-notes-0.70.1.md` now holds the text as published, with two
+screenshots of the released build. #306, the lock on the player's gestures, waits for the app's
+streamyfin#2440 and is not in it.
+
+## 2026-11-26, the plugin declares Auto's four rows and the refresh rate matching
+
+Five keys the app's develop reads had no plugin pull request yet, as streamyfin#2556, which adds
+the parity check to the app's pull requests, notes: Auto's `autoBitrateRatio`, `autoBitrateTtlMinutes`, `autoBitrateInNetworkMin` and
+`autoBitrateAdapt`, and Android TV's `matchRefreshRate`. They are declared without a default, as
+the app 0.56 that reads them is not out yet, in the order the app shows them, which a form test
+holds. The manifest is regenerated from the app's develop at 9c49bf0, which also records that the
+app reads an empty `defaultBitrate` as Auto.
+
+On the beta's Jellyfin 12.4.0 instance, its stored configuration gave the app nothing for the five,
+so the app keeps its own. Locked through the YAML tab, the app received `{"locked": true, "value":
+0.5}`, 15, 0, `false` and `true`, and a share of 1.5 was refused with `Share of the measured speed
+accepts 0.1 to 1, and this is 1.5.` Not seen on a device: the app applying them, read in its code,
+where a locked key wins over the person's value and a write to one is dropped.
+
+## 2026-11-25, an event that waits says how long
+
+#293, the two leftovers the second full review of #292 found on the wait between two of the same
+event. `BaseEvent.GetRecentEventThreshold` fell back to 5 seconds, so an event that called
+`HasRecentlyProcessed` without saying its wait waited that long, with no field on the
+Notifications tab and nothing checking it. The fallback now throws, and a test holds the events
+that say their wait to the five whose block carries `[RecentEventWait]`, each reading its own.
+
+The cleanup each of those five runs first read every remembered event each time, and since #292
+each stays as long as the longest wait in force, 5 minutes by default for a refused sign in. It now
+runs at most once a minute. An entry kept a minute longer changes nothing, as an event compares
+its own time to its wait. The minute is counted on `Environment.TickCount64`, which never goes
+back: on the wall clock, a clock set back would have held every cleanup until it caught up while
+the entries piled up. On the beta's Jellyfin 12.4.0 instance with the build, two wrong
+passwords for a test account told the administrators once, and three sign ins of another, the
+second 0.16 s after the first and the third 6 s later, went through the session start twice.
+
+## 2026-11-25, a Yaml value of the wrong type names its setting
+
+#283. A document that gave a setting a value of the wrong type was refused in the deserializer's
+words, which name a CLR type and not the setting, so on a long document only the line and column
+led to the mistake. `YamlWrongType` now finds what the reader stopped on: one setting's `value`, its
+`locked`, or the setting written as a bare value, and says the setting's title, its path and what
+it takes, as the bounds checks do. A setting written under the name it also answers to, such as
+`autoLoginSeerr`, is named under that name. Anything else keeps the deserializer's words, a value
+with a tag the reader does not know included: `!unknown 10` has its tag to fix, not its type.
+A whole number too large for its type is told the range it takes, the setting's own bounds when
+it has them, `from 0 to 60` for `99999999999`, rather than that it is not a whole number. A choice
+lists the names a document is written with, `gpu-next` and not `GpuNext`, and the value shown
+stays on one line.
+
+It reads the document event by event with YamlDotNet's parser rather than as a tree. The first
+version loaded a `YamlStream` and walked its nodes, which overflowed the stack on the 200,000 lists
+deep document `HostileYamlTests` sends and would have walked the aliases of the expanding one once
+for every use; the event reader goes no deeper than 64 levels and never expands an alias. On the
+beta's Jellyfin 12.4.0 instance, the four documents of the issue and a quality named `fast` were
+refused with the new sentences, where 0.70.0.0 said `No node deserializer was able to deserialize
+the node into type System.Int32` and `Requested value 'fast' was not found`.
+
+## 2026-11-25, the release workflows read every page of releases and wait for each other
+
+#250. Both workflows counted the releases on a tag from the newest hundred, `gh release list
+--limit 100`, so past a hundred releases a draft an earlier attempt left read as absent, and a
+rerun created a second release beside it. They now read every page with `gh api --paginate
+--slurp`. On the repository, with 20 to a page, the oldest release, `0.1`, is on page 4 of 4 and
+the first page alone does not see it; with 100 to a page the 67 releases are one page and
+`0.70.0.0` counts 1.
+
+They also share one concurrency group, `publish-to-main`, with `queue: max`: an unstable build
+dispatched during a release waits for it instead of moving main under it, and a waiting run is
+not cancelled by the next one dispatched. A release dispatched during an unstable build still
+waits and is refused when main moved, since its release commit is made on top of the commit it
+was dispatched on. One script for the resume logic of both workflows, with one gh stand-in for
+both tests, is left to #317.
+
+## 2026-11-25, the second Home example lists new movies by date added too
+
+#311. "Libraries first" ended with Recently Added, a `latest` row with no type. On the beta, for an
+account that opens every library, Jellyfin 10.11.11 filled it with 18 movies of 20, while 12.4.0
+gave 9 series and 13.0.0 3 series, 3 seasons and an episode: no movie. It is now two rows, as in
+"Watching, then new": Recently Added Movies, an `items` row of movies by `DateCreated`, descending
+(20, newest first, on all three), and Recently Added Episodes, a `latest` row of episodes (10, 9
+and 7). The test over the examples now asks every `latest` row to name its types and none to name
+movies. Music and the other types the row could show no longer have a row in this example; the
+Home tab can add one.
+
+## 2026-11-25, the first Home example lists new movies by date added
+
+#310, for #307. The app asks for a `latest` row with `getLatestMedia`, the user, the types and the
+limit, and no library. On the beta, for an account that opens every library, Jellyfin 10.11.11
+answered it with 1 movie, 12.4.0 and 13.0.0 with none, so the app hid the row. The Latest Movies row
+of "Watching, then new" is now an `items` row, movies sorted by `DateCreated`, descending, which the
+app asks for with `getItems` and `recursive: true`: 20 movies, newest first, on all three. A server
+that loaded the example before keeps its row.
+
+The same pass found the "Recently Added" row of "Libraries first", a `latest` row with no type,
+filled with series, seasons and episodes only on 12.4.0 and 13.0.0, where 10.11.11 gives 18 movies
+of 20. An `items` row would list every episode on its own, so it stays, in #311.
+
+`release-notes-0.70.0.md` follows the release text again: on 2026-11-25 the release got shorter
+highlights and its pull requests in a folded list. #306, the master switch over the player's
+gestures, waits for streamyfin/streamyfin#2440 to land in the app before it is merged.
+
+## 2026-11-25, the empty playback quality is the app's own default
+
+The app's Auto quality (streamyfin/streamyfin#2388) measures the connection to the server and
+becomes the app's default. It reads the plugin's empty `defaultBitrate`, which Jellyfin leaves out
+of the JSON, as that default. The plugin labelled the empty value Max, so the form now says Auto,
+and Max is a member of `Bitrate` of its own, sent to the app by its key, `Max`, which the app finds
+in its qualities whatever its version. It is stored as the largest `int`: 0.70.0.0, rolled back to,
+sends a stored quality as its number, and the app takes that one as a cap no stream reaches, where 0
+was a cap of 0, which Jellyfin's transcoding raises to 64 kb/s.
+
+CodeRabbit's review of the app pull request found the case this leaves: an administrator who
+locked the empty value meant Max, the only meaning it had. At its first start 0.70.1 locks
+such a quality at Max, once, behind the `locked-max-bitrate` marker, so that an administrator who
+locks the app's default afterwards keeps it. At the server's level an unlocked empty value was the
+app's default then too, and stays empty.
+
+A group or a person who held it empty is set at Max at that start too, locked or not, as those
+levels win over the server's and hold only what an administrator picked there: the released app
+pre-filled Max from an unlocked empty value. A row that does not parse is left as it is and
+logged, and so is one whose save fails, so neither holds back the rows after it nor the marker: a
+second pass could not tell an old empty value from the app's default chosen since. A backup says
+its empty quality is the app's Auto (`emptyBitrateIsAuto`) once the carry-over is done: a file
+without it is older, or was taken before, and its restore carries it the same way.
+
+The full review of #305 found the rollback, the unlocked rows above the server, the failed save and
+the backup taken too early. It also found what this leaves: an administrator who goes back to
+0.70.0.0 and chooses Max there stores it empty, and the marker keeps the next start from carrying
+it, which the 0.70.1 notes say. Its other points were wording, and two it left: the routes'
+wiring to the carry-over is reached by no test, and the app's reader of `Max` takes that key only,
+which only the plugin writes.
+
+This waited for 0.70.0.0 and goes out in 0.70.1. Its line moved from the 0.70.0 notes, kept as
+published, to `release-notes-0.70.1.md`.
+
+## 2026-11-24, the generator reads the app's develop again
+
+The weekly App parity check had failed since 2026-11-02 on an error rather than on a difference, so
+it said nothing about what the app had moved. Three things in the app's develop stopped the
+generator, one behind the other. The default of `autoBitrateTtlMinutes` is
+`BITRATE_DETECTION_TTL_MS / 60_000` (streamyfin/streamyfin#2388), a constant of another module
+divided, and the generator only ran arithmetic on literals: it now works out `+ - * / % **` when
+both sides read as numbers, wherever they come from. `normalizePluginValue` now returns
+`AUTO_BITRATE` for the empty quality the plugin sends, and the generator handed it three names: it
+now gets every name `settings.ts` imports from the app's own modules, each read from its source the
+first time it is asked for, so the next import needs nothing here, and the note on `defaultBitrate`
+says null is Auto. A package's code is still not run for it. Arithmetic on a built-in such as
+`Math.PI * 2` goes to `runPure` as before.
+Last, the TV settings screen moved to `app/(auth)/(tabs)/(more)/settings.tv.tsx` with the Expo SDK
+58 move (streamyfin/streamyfin#2458), and `CHOICES` still named the old path.
+
+The manifest is not regenerated here. The app's develop now has five settings the plugin does not
+declare, `autoBitrateAdapt`, `autoBitrateInNetworkMin`, `autoBitrateRatio`, `autoBitrateTtlMinutes`
+(streamyfin/streamyfin#2388 and #2482) and `matchRefreshRate` (streamyfin/streamyfin#2418), and Auto
+as its default quality, which #305 brings in. Until they are declared the check fails on that
+difference, which is what it is for. The app now runs the generator on each of its own pull
+requests too, so the next one is seen before it lands.
+
+## 2026-11-24, 0.70.0.0 released
+
+The last pass ran on the beta with release candidate 7 (develop 15c92e3) and the app as the stores
+have it, 0.55.2, on an iPhone and on a Google TV Streamer. The locks reached the app: on the TV, a
+group's forward skip locked at 45 and the server's rewind locked at 20 moved a paused video by 45
+and 20 seconds, and a locked subtitle row showed greyed out, passed over by the focus. Back during
+playback still asked "Stop playback?" on 0.55, as #303 expects of the apps before 0.56. A movie
+requested in Seerr arrived, and its message reached the iPhone without the folder's ids, as #298
+meant. The steps that need the app 0.56 were not part of it, nor were an Apple TV and an Android
+phone, for want of one.
+
+#121 went into main as a merge commit, the one merge here that is not squashed, and main's tree
+after it was develop's at 15c92e3, the candidate tested. Create release, with 0.70.0.0 typed in
+since the computed number would have been 1.0.0.0, published both builds. The manifest has their two
+entries, `targetAbi` 10.11.9.0 and 12.0.0.0, and a fresh Jellyfin 10.11.11 and 12.4.0 each
+installed its own build from the catalogue. `release-notes-0.70.0.md` now holds the text as
+published, with screenshots of the released build and the changes sorted by kind. The merge closed
+the 22 issues #121 named that were still open.
+
+The pass left two things for later. The "Watching, then new" example of the Home tab, new in 0.70,
+has a Latest Movies row that stays empty on Jellyfin 12 and 13, since Jellyfin answers no movie for
+it without a library (#307). And a movie Jellyfin adds twice, when a library walk removes a folder
+item of its name and adds the movie again, is announced twice, as 0.68 did too (#308).
+
+## 2026-11-24, the app 0.56 on stopping playback and on casting
+
+#303, after the weekly App parity check failed on the morning of 2026-10-26. Two pull requests had
+reached the app's develop on 2026-10-21. streamyfin/streamyfin#2317 adds
+`confirmBeforeStoppingPlayback`: on Apple TV and Android TV, Back now stops playback straight away
+unless it is on, where the apps before 0.56 always ask "Stop playback?". It is declared without a
+default, like the four other settings of the app 0.56. streamyfin/streamyfin#2075 casts through
+Jellyfin's own receiver, which runs the playback negotiation itself, and drops
+`enableH265ForChromecast` with the two Chromecast device profiles it picked between. The 0.55 apps
+in the field still pick their profile from it, so it stays, in `KeptForAppsInTheField` beside
+`maxAutoPlayEpisodeCount`, and its description says it is for the app before 0.56.
+
+The full review found that leaving the manifest also left its declared default unchecked: flipped
+to `true`, every parity test still passed. A test now holds the declared default of a kept key to
+the one `AppDefaults` keeps for the apps in the field. The two lists of kept keys, and their
+defaults copied from the app's source, are still written by hand: #304.
+
+Seen on the beta's 12.2.0 test instance, the release candidate's DLL swapped for the branch's and
+put back: 94 fields in the settings form instead of 93, the new one under Playback controls, Video
+player, and the setting reaching an account that is not an administrator as
+`{"locked": true, "value": true}` once locked, then absent again.
+
+## 2026-10-22, a new title's message without its folder's ids
+
+#298, from the pass on the beta. Until its metadata names it, Jellyfin names a new movie after its
+folder, and a new show too on 10.11, and on 12 for a folder without a year, with the ids Radarr or
+Sonarr write there. A new item message goes before that, so since 0.46 it could read
+"Nosferatu  [tmdbid-653] (1922)". It now leaves out what Jellyfin itself reads as an id in a folder
+name, `tmdbid`, `imdbid`, `tvdbid` and the others in any of the brackets Jellyfin 12 reads, and an
+IMDb id on its own, and gives a bracketed year once, through the `NameAndYear` wording. Nothing else
+in a name changes: the old strip of every number in round brackets, which took "(500)" out of
+"(500) Days of Summer", is gone. The Playback started message, which names a movie or an episode's
+show the same way, changes with it.
+
+Three full reviews and CodeRabbit shaped it. The first version read names with
+`ILibraryManager.ParseName`, which drops real words: "Step Up 3D" became "Step Up". The second
+cleaned only a name still equal to its folder, which Jellyfin 10.11 breaks by changing the dots of a
+show's folder name, and gave a year twice after a tag. The third held the message until Jellyfin
+named the title; its review found that the hold for the name and #289's hold for the id shared one
+deadline, which brings #289's second message back when a metadata provider fails. That hold is #299,
+a draft for after 0.70, with the review's eleven findings as its checklist. CodeRabbit then found an
+IMDb id a word runs into taken with the space before it, and a name that is only its year given that
+year twice.
+
+Seen on the beta's 10.11.11 and 12.2.0 test instances with a stand-in for Expo, RC 5 beside the
+branch: "Faust  [tmdbid-10728] (1926)" became "Nosferatu (1922)", "Sunrise  tt0018455 (1927)"
+became "Metropolis (1927)", and on 10.11 a batch of "Zzyzx Other Show (2008) [tvdbid-999999992]"
+became one of "Zzyzx Test Show (2008)".
+
+## 2026-10-21, one message when an awaited title arrives
+
+#294 closes #289. A person who waited for a title got "Now on the server" and the new item message
+about the same title, "Movie added" or the batch of episodes the show arrived with. They now get the
+first one only. The record of who was told is kept a little over a day instead of deleted, and the
+new item message leaves out the people it names: told about this item during its arrival, about
+another copy of the title in another library within the hour, or held back by a pause until the
+task tells them.
+
+The id is what says who waited, and a movie's message went before its metadata brought it. Where
+the message may leave somebody out, a person waiting for a title of its kind, one a pause holds
+back, or one told about such a title within the window for copies, a new movie's message or a new
+show's batch now waits for the title's TMDB or TVDB id, or for its metadata to come without one,
+which Jellyfin marks by stamping `DateLastRefreshed`. That is ten minutes at most, a wait "Wait for
+the title's id" on the Item added card sets. Everywhere else the message goes at once, as before,
+since Jellyfin brings a new title's metadata in a walk over its whole library, minutes on a large
+one. A message still waiting, and a batch still gathering, go out as the server stops.
+
+Four full reviews, after CodeRabbit's, shaped most of it, and each case was seen on a throwaway
+Jellyfin 12.2 before and after. The first version held every message without an id for ten minutes
+whoever waited, dropped held messages on a restart, matched who was told by item, so a 4K copy sent
+the second message anyway, and told nobody when Expo did not take the awaited one. The second sent
+again an awaited message Expo refused for what it is, every 15 minutes with no end, and one Expo may
+have sent, which could reach the person twice. The third sent an awaited message to more than a
+hundred devices as one send, which took the answer to the first request for the whole. The fourth
+found a mistake of the third round itself: holding every new title's message until its metadata
+made every server's messages minutes late on a large library, so the hold went back to where
+somebody may be left out. It also found a batch dropped whole when one of its episodes was replaced
+while it waited, and a message held just after the server stopped that never went. A fifth review,
+cut short, left three smaller things for later, none of them a blocker: #297.
+
+Worth remembering: a send to Expo is told again only when Expo said it did not take it, a 429 after
+its retries, or never got it. Everything else, a 5xx, a timeout, an answer lost on the way, may have
+gone out, and Expo takes no key to tell a second send from the first. Jellyfin saves a new item once
+before its first refresh asks for the ids, unstamped, so an update is not the end of the metadata.
+And Jellyfin's item cache keeps the copy it read: `UpdateItemsAsync` does not put the updated item
+back, so a later read can hand back the title without the ids its refresh saved.
+
+The titles watched for their ids are still forgotten on a restart, as since #225: #295. A new item
+message is still decided on an item Jellyfin has not rated yet, wherever it goes before the
+metadata: #296.
+
+## 2026-10-20, two last fixes from the pass on the beta
+
+The pass on the beta before 0.70.0 found two things worth fixing before the release.
+
+#290 makes the cross that hides a tab's legend a 2rem square, which is 29.75 px in Jellyfin's
+dashboard since its root font size is 14.88 px, set in the banner's corner on whichever side the
+dashboard reads from, so it stays in place in a right to left language. The logo on the plugin's
+card leaves more room around itself.
+
+#292 is about the wait between two of the same event, the "Recent event threshold". Both tabs
+offered it on every event, but only five events read it, a session started, a playback started, a
+failed task, a changed plugin and a refused sign in, and only the server's own: no caller ever
+resolved a group's or a user's. The Notifications tab now offers it on those five only, with each
+one's own wait shown when it is empty, and the Targeting tab no longer offers it. Working on it found
+a crash, a session or playback start with no block of its own in the configuration throwing and
+losing the notification a group had turned on, and a cleanup that cut one event's long wait short
+with another's. Two full reviews and CodeRabbit's then found the branch's own mistakes: a wait that
+is not a number failing the save with "Error processing request." instead of saying why, a cleanup
+that overflowed on the longest wait, a wait greyed out while it still applies, a level that kept
+a negative wait no longer saving from a tab that had lost the field to fix it, and a raised wait
+not reaching an event already sent. Two small leftovers, neither losing a notification in normal
+use, are #293.
+
+Worth remembering from #292: a field taken off a tab can leave behind a check the tab can no longer
+satisfy. Every value the tab still sends back has to pass the same checks with nothing on screen to
+change it.
+
+## 2026-10-20, the app's half landed
+
+The app's side of P2 and P4.5 is on the app's `develop`, through its merge queue.
+streamyfin/streamyfin#2004 reads the settings the server resolved for the person, on
+`v1/config/resolved`, and falls back to `config` when a plugin older than this release answers
+404 there. The fallback goes once the app requires 0.70.0 or newer, at the earliest two app
+releases after 0.70.0 is out, as written down in streamyfin/streamyfin#2281.
+streamyfin/streamyfin#2076, streamyfin/streamyfin#2216 and streamyfin/streamyfin#2244, merged as
+one stack, tell the plugin each device's language and server, give each person a screen to choose
+their notifications, and let them wait for a title from its Seerr page. With them, P2 and P4.5
+are complete.
+
+The review of streamyfin/streamyfin#2244 asked what a person gets when a title they wait for
+arrives while they keep new movies and episodes on: both messages, the new item one and the
+awaited title one, since neither path looks at the other. One message instead of two is #289,
+after this release.
+
 ## 2026-10-16, the last bugs before the release
 
 The release notes say what each person chooses about their own notifications, and that a server
 moved to Jellyfin 12 keeps the build for 10.11 until the next release, a build that runs there
-(#278). CodeQL's alert 18, a cache poisoning warning on the unstable build's version step, was
+(#278), and that the notification route answers 502 when Expo took none of the notifications
+(#287). CodeQL's alert 18, a cache poisoning warning on the unstable build's version step, was
 dismissed as a false positive: only people who can write may start that workflow, the step
 before it refuses a ref that is not already on `develop`, the job's token only reads, and no
 step restores or saves a cache.
+
+A group name stays on one line and within 100 characters a person sees, its spaces trimmed as
+the page trims them, and names stored before that are repaired at start-up and logged; the store
+itself refuses a name the routes refuse, so a restored backup stores the same names. A group
+deleted twice at once answers 204 both times, and members sent for a group deleted meanwhile are
+not stored. The countdown that gathers a season's episodes no longer ends the server's process
+when the series is gone, nor reads its list while the scan adds to it (#280, closes #277 and #248
+with #121, and part of #242).
+
+The example text earlier versions stored where a value goes, `Enter jellyseerr server url` and
+its kind since 0.38, is taken out of the stored configuration at start-up and named once in the
+log, before the block Seerr's settings were once stored in is folded, so the text in the block
+no longer writes over a real address beside it; the app no longer receives it as an address or a
+library. A document still holding it is refused by name, a key written twice in one mapping is
+refused with the place of the second, and Seerr's block and its key a space apart agree (#281,
+closes #279, #263 and #266 with #121).
+
+The notification routes await the send to Expo, so a slow Expo no longer holds the threads the
+whole server shares, and the build refuses every way of waiting on a task (BannedSymbols.txt). A
+disabled or deleted account is told nothing on that route either, as on every other; a send
+Expo took nothing of answers 502 instead of 200 with nothing in it; and the store holds a device's
+token, language and server address to the route's rules (#285, closes #246 with #121, and part of
+#242).
+
+A rerun of the unstable build finds the draft its earlier attempt left, uploads the zips that
+differ and publishes it, and leaves a draft somebody else made, or two releases on one tag, as
+they are; the zip no longer ships Json.NET Schema, which nothing in the plugin calls, and a check
+holds `packages/` to the libraries the plugin uses, at the versions it references (#286, the
+first point of #250 and of #244).
+
+A refused save on the Application or Home tab puts back only the settings its edit changed, so a
+change another tab made meanwhile stays, and a save the server stored whose answer was lost, a
+proxy giving up on the way back, is read back from the server instead of being undone by the next
+save from any tab. Every answer is settled against what the server is known to hold, each setting
+compared the way the server writes it back. Save waits for the answer, only what was sent is marked
+saved, and nothing is sent while the configuration could not be read, where the Home, Notifications
+and Other tabs stored their part alone over every other setting. A tab's controls answer after a
+visit to Jellyfin's home screen, and the settings form reads a refusal's sentence as JSON (#282,
+closes #262 with #121, whose Yaml half is #284, and part of #242).
+
+The build for 10.11 starts on Jellyfin 12 again. The repair of the group names called
+`ExecuteUpdate`, whose argument EF Core 10 changed, and a server moved from 10.11 to 12 keeps
+that build until the next release: on 12 Jellyfin marked the plugin Malfunctioned. The repair
+loads and saves the groups, the build refuses `ExecuteUpdate` in both of its shapes, and each
+start-up step runs on a context of its own, behind a try around its call, so a step the host
+cannot compile costs a warning rather than the plugin (#288, found by the scenario that moves a
+server from 10.11.11 to 12.2 on the final release candidate; #247 holds the check in CI that
+would catch the next one).
 
 ## 2026-10-15, what rehearsing the release found
 

@@ -216,10 +216,10 @@ public class StreamyfinController : ControllerBase
     }
     catch (Exception e)
     {
-      // The message and what caused it, not the stack. YamlDotNet says where in the
-      // document it gave up, which is the useful half, and this string is shown to an
-      // administrator in a banner above the editor.
-      return (null, Because(e));
+      // The message and what caused it, not the stack, with where in the document YamlDotNet
+      // gave up, which is the useful half. This string is shown to an administrator in a
+      // banner above the editor.
+      return (null, Because(e, yaml));
     }
   }
 
@@ -505,6 +505,8 @@ public class StreamyfinController : ControllerBase
     return new JsonStringResult(_serializationHelperService.SerializeToJson(new ConfigurationBackup
     {
       Plugin = StreamyfinPlugin.Instance!.Version.ToString(),
+      // Not before the start-up carry-over is done: until then a stored empty quality may mean Max.
+      EmptyBitrateIsAuto = database.HasMarker(ImportMarker.LockedMaxBitrate),
       TakenAt = DateTimeOffset.UtcNow,
       Config = StreamyfinPlugin.Instance!.Settings.Current,
       Groups = [.. GroupsWithMembers()],
@@ -568,6 +570,9 @@ public class StreamyfinController : ControllerBase
     {
       return BadRequest(new RestoreReport { Problem = targetingProblem });
     }
+
+    // A file older than the explicit Max meant Max by a quality it locked empty.
+    backup.CarryLockedMaxOver();
 
     // Everything it carries is checked before anything is written, so a file with one
     // bad level does not leave the server half restored.
@@ -883,7 +888,8 @@ public class StreamyfinController : ControllerBase
   [Authorize(Policy = Policies.RequiresElevation)]
   [ProducesResponseType(StatusCodes.Status200OK)]
   [ProducesResponseType(StatusCodes.Status202Accepted)]
-  public ActionResult PostNotifications([FromBody, Required] List<Notification?> notifications)
+  [ProducesResponseType(StatusCodes.Status502BadGateway)]
+  public async Task<ActionResult> PostNotifications([FromBody, Required] List<Notification?> notifications)
   {
     var db = StreamyfinPlugin.Instance?.Database;
 
@@ -944,24 +950,12 @@ public class StreamyfinController : ControllerBase
           tokens.AddRange(_userManager.GetAdminDeviceTokens());
         }
 
-        // A notification relayed for an event, Seerr's, skips who turned that event off. One
-        // message per kind of device, so a channel only goes to a device that created it.
-        var kept = NotificationHelper.KeptBy(tokens, notification.EventKey, preferences, now);
-        var subject = notification.EventKey is { } key ? new NotificationSubject(key) : null;
+        // A disabled or deleted account is told nothing, as on every other path. A
+        // notification relayed for an event, Seerr's, skips who turned that event off.
+        var reachable = NotificationHelper.Reachable(tokens, id => _userManager.GetUserById(id));
+        var kept = NotificationHelper.KeptBy(reachable, notification.EventKey, preferences, now);
 
-        return kept
-          .GroupBy(device => (Channels: device.Capabilities?.HasChannels == true, Categories: device.Capabilities?.HasCategories == true))
-          .Select(group =>
-          {
-            var message = notification.ToExpoNotification();
-            message.To = [.. group.Select(device => device.Token).Distinct()];
-            if (subject is not null)
-            {
-              MessageMarks.Apply(subject, message, new Audience(null, null, group.Key.Channels, group.Key.Categories));
-            }
-
-            return message;
-          });
+        return NotificationHelper.PostedTo(kept, notification, _notificationHelper.ServerId);
       })
       .Where(n => n.To.Count > 0)
       .ToArray();
@@ -974,10 +968,32 @@ public class StreamyfinController : ControllerBase
     }
 
     _logger.LogInformation("Posting notifications...");
-    var task = _notificationHelper.Send(validNotifications);
-    task.Wait();
-    return new JsonResult(_serializationHelperService.ToJson(task.Result));
+
+    // Awaited rather than waited on: the send to Expo, its retries included, held one of the
+    // threads the whole server shares for as long as it took (#246). No token is passed, so a
+    // caller that stops waiting does not stop the send between two batches: it goes on until
+    // every batch is answered, or one is refused or times out.
+    var answer = await _notificationHelper.Send(validNotifications).ConfigureAwait(false);
+    return (ActionResult?)Unsent(answer) ?? new JsonResult(_serializationHelperService.ToJson(answer));
   }
+
+  /// <summary>
+  /// What the notifications route answers when Expo took none of the notifications.
+  /// </summary>
+  /// <param name="answer">
+  /// What the send returned: <c>null</c> when Expo refused, or did not answer, the first batch.
+  /// </param>
+  /// <returns>A 502 that says so, or <c>null</c> when Expo took them.</returns>
+  /// <remarks>
+  /// It answered 200 with the body "null", so Seerr and the integrations took a send that
+  /// reached nobody for a delivered one.
+  /// </remarks>
+  internal static ObjectResult? Unsent(ExpoNotificationResponse? answer) => answer is null
+    ? new ObjectResult("Expo did not take the notifications, so nobody was told. The server log has its answer.")
+    {
+      StatusCode = StatusCodes.Status502BadGateway
+    }
+    : null;
 
   /// <summary>
   /// Receive a Seerr webhook and turn it into a notification.
@@ -1008,7 +1024,7 @@ public class StreamyfinController : ControllerBase
   [Authorize(Policy = Policies.RequiresElevation)]
   [ProducesResponseType(StatusCodes.Status200OK)]
   [ProducesResponseType(StatusCodes.Status202Accepted)]
-  public ActionResult PostSeerrNotification([FromBody, Required] SeerrWebhookPayload payload)
+  public async Task<ActionResult> PostSeerrNotification([FromBody, Required] SeerrWebhookPayload payload)
   {
     var notification = _seerr.Map(payload);
 
@@ -1017,7 +1033,7 @@ public class StreamyfinController : ControllerBase
       return new AcceptedResult();
     }
 
-    return PostNotifications([notification]);
+    return await PostNotifications([notification]).ConfigureAwait(false);
   }
 
   // region A person's own notifications (P4.5)
@@ -1384,16 +1400,39 @@ public class StreamyfinController : ControllerBase
   private const string UserIdClaim = "Jellyfin-UserId";
   private const string IsApiKeyClaim = "Jellyfin-IsApiKey";
 
-  private static string Because(Exception thrown)
+  private static string Because(Exception thrown, string? yaml = null)
   {
     var said = thrown.Message;
+    Mark? where = null;
+    var overflowed = false;
 
-    for (var inner = thrown.InnerException; inner is not null; inner = inner.InnerException)
+    for (var one = thrown; one is not null; one = one.InnerException)
     {
-      said += " " + inner.Message;
+      overflowed |= one is OverflowException;
+
+      if (!ReferenceEquals(one, thrown))
+      {
+        said += " " + one.Message;
+      }
+
+      // YamlDotNet keeps where it gave up beside its message, not in it, so the banner said
+      // what was wrong and never where.
+      // Mark.Empty is also the document's first character, so a position is only missing when
+      // both ends are empty: a misspelt first key lost it.
+      if (where is null && one is YamlException { Start: var start, End: var end } && !(start.Equals(Mark.Empty) && end.Equals(Mark.Empty)))
+      {
+        where = start;
+      }
     }
 
-    return said;
+    // The deserializer names the CLR type it could not make, not the setting: where the place
+    // is one setting's value or lock, the sentence names the setting and what it takes.
+    if (where is { } stopped && yaml is not null && YamlWrongType.Describe(yaml, stopped, overflowed) is { } named)
+    {
+      said = named;
+    }
+
+    return where is { } mark ? $"Line {mark.Line}, column {mark.Column}: {said}" : said;
   }
 
   /// <summary>
@@ -1662,9 +1701,9 @@ public class StreamyfinController : ControllerBase
   {
     ArgumentNullException.ThrowIfNull(request);
 
-    if (string.IsNullOrWhiteSpace(request.Name))
+    if (GroupName.Problem(request.Name) is { } nameProblem)
     {
-      return BadRequest("A group needs a name");
+      return BadRequest(nameProblem);
     }
 
     var problem = SettingsValidation.Check(request.Settings)
@@ -1683,7 +1722,7 @@ public class StreamyfinController : ControllerBase
       stored = database.SaveSettingsGroup(new SettingsGroup
       {
         Id = Guid.Empty,
-        Name = request.Name,
+        Name = GroupName.Tidy(request.Name),
         Priority = request.Priority,
         SettingsJson = _serializationHelperService.SerializeToJson(request.Settings ?? new Configuration.Settings.Settings()),
         NotificationsJson = NotificationTargeting.Write(request.Notifications)
@@ -1695,7 +1734,15 @@ public class StreamyfinController : ControllerBase
       return BadRequest(taken.Message);
     }
 
-    database.SetGroupMembers(stored.Id, request.UserIds);
+    try
+    {
+      database.SetGroupMembers(stored.Id, request.UserIds);
+    }
+    catch (GroupGoneException)
+    {
+      // Deleted by another administrator the moment it was created.
+      return NotFound();
+    }
 
     return ToDto(stored, database.GetGroupMembers(stored.Id));
   }
@@ -1718,27 +1765,27 @@ public class StreamyfinController : ControllerBase
   {
     ArgumentNullException.ThrowIfNull(request);
 
-    if (string.IsNullOrWhiteSpace(request.Name))
+    var database = StreamyfinPlugin.Instance!.Database;
+
+    // Looked up first, and once, so a group that is gone answers 404 whatever the body says.
+    // The settings were checked first, and an unknown group answered 400 or 404 by its body.
+    var existing = database.GetSettingsGroup(id);
+    if (existing is null)
     {
-      return BadRequest("A group needs a name");
+      return NotFound();
     }
 
-    var existing = StreamyfinPlugin.Instance!.Database.GetSettingsGroup(id);
-    var problem = SettingsValidation.Check(
-        request.Settings,
-        existing is null ? null : Resolution.ReadLevel(existing.SettingsJson, $"group {id}"))
+    if (GroupName.Problem(request.Name) is { } nameProblem)
+    {
+      return BadRequest(nameProblem);
+    }
+
+    var problem = SettingsValidation.Check(request.Settings, Resolution.ReadLevel(existing.SettingsJson, $"group {id}"))
       ?? NotificationsValidation.CheckTargeting(request.Notifications);
 
     if (problem is not null)
     {
       return BadRequest(problem);
-    }
-
-    var database = StreamyfinPlugin.Instance!.Database;
-
-    if (database.GetSettingsGroup(id) is null)
-    {
-      return NotFound();
     }
 
     SettingsGroup stored;
@@ -1747,7 +1794,7 @@ public class StreamyfinController : ControllerBase
       stored = database.SaveSettingsGroup(new SettingsGroup
       {
         Id = id,
-        Name = request.Name,
+        Name = GroupName.Tidy(request.Name),
         Priority = request.Priority,
         SettingsJson = _serializationHelperService.SerializeToJson(request.Settings ?? new Configuration.Settings.Settings()),
         NotificationsJson = NotificationTargeting.Write(request.Notifications)
@@ -1757,6 +1804,12 @@ public class StreamyfinController : ControllerBase
     {
       _logger.LogWarning("Refused renaming group {Id} to {Name}: another group has that name", id, request.Name.ForLog());
       return BadRequest(taken.Message);
+    }
+    catch (GroupGoneException)
+    {
+      // Deleted since the lookup above, by another administrator: it stays deleted.
+      _logger.LogInformation("Group {Id} was deleted while it was being updated, and stays deleted", id);
+      return NotFound();
     }
 
     return ToDto(stored, database.GetGroupMembers(id));
@@ -1802,7 +1855,16 @@ public class StreamyfinController : ControllerBase
       return NotFound();
     }
 
-    database.SetGroupMembers(id, request.UserIds);
+    try
+    {
+      database.SetGroupMembers(id, request.UserIds);
+    }
+    catch (GroupGoneException)
+    {
+      // Deleted since the lookup above: it gets no members, and stays deleted.
+      return NotFound();
+    }
+
     return ToDto(group, database.GetGroupMembers(id));
   }
 

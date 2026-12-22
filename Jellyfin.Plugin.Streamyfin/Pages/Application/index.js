@@ -18,6 +18,7 @@ const ICONS = {
     "Audio and subtitles": [["path", "M2 10h3l3 3V3L5 6H2z"]],
     "Media segment skip": [["path", "M4 3v10l8-5z"]],
     "Music": [["circle", { cx: "5", cy: "12", r: "2" }], ["path", "M7 12V4l6-1.5V10"]],
+    "Audiobooks": [["path", "M8 4C6.5 3 4.5 2.5 2 2.5V12c2.5 0 4.5.5 6 1.5 1.5-1 3.5-1.5 6-1.5V2.5c-2.5 0-4.5.5-6 1.5zM8 4v9.5"]],
     "Downloads": [["path", "M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13h10"]],
     "Plugins": [["path", "M6 2v3M10 2v3M3 5h10v8H3z"]],
     "Security": [["path", "M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z"]],
@@ -60,9 +61,27 @@ const readCultures = () => window.ApiClient.getCultures();
 export const keptCultures = (shared) => shared.remembered("cultures", readCultures).catch(() => []);
 export const keptVersion = (shared) => shared.remembered("version", readVersion).catch(() => null);
 
+// Why the tab did not load, in words an administrator can act on: it used to send them to the
+// server's log, which has nothing about a request that was refused or never left (#322). In
+// this file, and the same in the Targeting tab's, since shared.js may be what did not load.
+export const whyNotLoaded = (error) => {
+    // ApiClient rejects with the response itself.
+    if (typeof error?.status === "number") {
+        const path = error.url ? new URL(error.url).pathname : "The server";
+        return `${path} answered ${error.status}.${error.status >= 500 ? " The server log has the reason." : ""}`;
+    }
+    if (error instanceof SyntaxError) {
+        return `the browser could not read a script or an answer (${error.message}). An outdated browser does that, and so does a proxy that answers with a page of its own.`;
+    }
+    return `${error?.message ?? error}. The browser's console has more.`;
+};
+
 export default function (view) {
     let form = null;
     let renderer = null;
+    // Whether this tab's save is on its way: Save is held until the answer, since a second click
+    // sent the same edit again and the answers then had to be reconciled with each other.
+    let onItsWay = false;
     // The dashboard keeps the page's DOM between tab switches and fires viewshow again,
     // so every listener added here is tied to one showing and dropped on viewhide.
     // Without that a second showing would save twice.
@@ -95,7 +114,7 @@ export default function (view) {
         // Nothing to say while nothing changed: the dock appears with the first edit.
         dock.hidden = dirty === 0 && invalid === 0;
         el("sf-discard").disabled = dirty === 0;
-        el("sf-save").disabled = dirty === 0 || invalid > 0;
+        el("sf-save").disabled = dirty === 0 || invalid > 0 || onItsWay;
         refreshPillCounts();
     };
 
@@ -233,21 +252,35 @@ export default function (view) {
         });
     };
 
-    const wireDock = (shared) => {
+    const wireDock = (shared, fields) => {
+        // The settings this tab draws. The form sends the others as they were when it was drawn,
+        // and one another tab changed since, its save then refused and put back, went out again:
+        // they are sent as the tabs hold them when Save is clicked.
+        const drawn = new Set(fields.map((field) => field.key));
+        const only = (settings, keep) => Object.fromEntries(Object.entries(settings).filter(([key]) => keep(key)));
+
         listen("sf-discard", "click", () => form.reset());
         listen("sf-save", "click", async () => {
             if (form.invalid().length) return;
 
-            // saveConfig posts what shared holds, so the edit goes in first. A refusal puts
-            // the previous config back: otherwise the next showing of the tab would seed
-            // the form from an edit the server never accepted, and read it as saved.
-            const previous = shared.getConfig() ?? {};
-            shared.setConfig({ ...previous, settings: form.toSettings() });
+            // The form as it is sent: the tab may be shown again, or changed, before the answer
+            // comes, and only what was sent is saved.
+            const shown = form;
+            const sent = shown.saving();
+            const settings = only(shown.toSettings(), (key) => drawn.has(key));
 
-            if (await shared.saveConfig()) {
-                form.markSaved();
-            } else {
-                shared.setConfig(previous);
+            onItsWay = true;
+            el("sf-save").disabled = true;
+            try {
+                const stored = await shared.saveConfigWith((current) => ({
+                    ...current,
+                    settings: { ...only(current.settings ?? {}, (key) => !drawn.has(key)), ...settings },
+                }));
+                if (stored) shown.markSaved(sent);
+            } finally {
+                onItsWay = false;
+                // The tab left meanwhile has no form to draw the dock from.
+                if (form) updateDock();
             }
         });
     };
@@ -292,7 +325,7 @@ export default function (view) {
             form?.setTerse(!descriptions);
             form?.setKeys(keys);
         });
-        wireDock(shared);
+        wireDock(shared, fields);
         shared.wireFindProblem(el("sf-find-problem"), () => form, showing.signal, (found) => {
             goTo?.(found.category);
             form.reveal(found.key);
@@ -309,7 +342,7 @@ export default function (view) {
 
         const failed = (error) => {
             console.error(error);
-            setStatus("The settings could not be loaded. The server log has the reason.", true);
+            setStatus(`The settings could not be loaded: ${whyNotLoaded(error)}`, true);
         };
 
         import(window.ApiClient.getUrl("web/configurationpage?name=shared.js")).then(async (shared) => {

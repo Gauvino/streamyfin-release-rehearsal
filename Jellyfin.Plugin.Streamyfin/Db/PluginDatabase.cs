@@ -47,12 +47,16 @@ public class PluginDatabase
         DbFilePath = Path.Combine(path, FileName);
         LegacyDbFilePath = Path.Combine(path, LegacyFileName);
 
-        using var context = CreateContext();
-        context.Database.Migrate();
+        using (var context = CreateContext())
+        {
+            RemoveAbandonedMigrationLock(context);
+            context.Database.Migrate();
+        }
 
-        ImportLegacyDeviceTokens(context);
-        KeepOneRowPerToken(context);
-        RemoveTokensPastTheBound(context);
+        Step(ImportLegacyDeviceTokens, "import the device tokens of the previous database");
+        Step(KeepOneRowPerToken, "keep one registration per push token");
+        Step(RemoveTokensPastTheBound, "remove the registrations whose push token is too long");
+        Step(RepairGroupNames, "repair the names of the groups");
     }
 
     /// <summary>
@@ -64,6 +68,64 @@ public class PluginDatabase
     /// Gets the full path of the database this one replaced.
     /// </summary>
     internal string LegacyDbFilePath { get; }
+
+    /// <summary>
+    /// Removes the migration lock a start that was killed left in the database.
+    /// </summary>
+    /// <remarks>
+    /// EF Core holds a row in this table while it migrates, which it does on every start, and
+    /// waits with no limit for a row already there. SQLite keeps it when the process dies, so a
+    /// server killed at that moment never finished starting again (#329). Only the plugin's
+    /// constructor migrates this file, once per server, so a row found here has no owner left.
+    /// A failure is not caught: Jellyfin starts without the plugin then, rather than not at all.
+    /// </remarks>
+    /// <param name="context">An open context on the new database.</param>
+    private void RemoveAbandonedMigrationLock(StreamyfinDbContext context)
+    {
+        // Opening a file that is not there creates it, and EF Core turns the write-ahead log on
+        // only for a file it creates itself.
+        if (!File.Exists(DbFilePath))
+        {
+            return;
+        }
+
+        var tables = context.Database
+            .SqlQueryRaw<int>("""SELECT count(*) AS "Value" FROM sqlite_master WHERE type = 'table' AND name = '__EFMigrationsLock'""")
+            .Single();
+
+        if (tables > 0 && context.Database.ExecuteSqlRaw("""DELETE FROM "__EFMigrationsLock" """) > 0)
+        {
+            _logger?.LogWarning(
+                "Removed the migration lock a start that was cut short left in {Path}, which would have kept the server from starting",
+                DbFilePath);
+        }
+    }
+
+    /// <summary>
+    /// Runs one start-up step on a context of its own, and logs a failure rather than stopping
+    /// the plugin: the next start tries again.
+    /// </summary>
+    /// <remarks>
+    /// Each step catches its own failures, inside its body. A step the host cannot compile fails
+    /// before that, on the call: the build for 10.11 could not compile the repair of the group
+    /// names on Jellyfin 12, and Jellyfin marked the plugin Malfunctioned. The context is the
+    /// step's own, so that what an earlier step added and could not save, which a failed save
+    /// leaves tracked, is not saved by the next one.
+    /// </remarks>
+    /// <param name="step">The step.</param>
+    /// <param name="what">What it does, for the log.</param>
+    private void Step(Action<StreamyfinDbContext> step, string what)
+    {
+        try
+        {
+            using var context = CreateContext();
+            step(context);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not {What} at start-up. This is tried again on the next start", what);
+        }
+    }
 
     /// <summary>
     /// Creates a context against this database.
@@ -114,6 +176,14 @@ public class PluginDatabase
     public DeviceToken AddDeviceToken(DeviceToken token)
     {
         ArgumentNullException.ThrowIfNull(token);
+
+        // The route's bound, held here too, so a caller other than the route cannot store a
+        // token of any length whole (#242), and its language and server address as the route
+        // keeps them: as .NET names the language, and an address only when it is one to fetch
+        // from, each within its own bound.
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(token.Token?.Length ?? 0, DeviceToken.LongestToken, nameof(token));
+        token.Language = DeviceLanguage.Stored(token.Language);
+        token.ServerUrl = DeviceServer.Stored(token.ServerUrl);
 
         using var context = CreateContext();
 
@@ -552,9 +622,15 @@ public class PluginDatabase
     /// </summary>
     /// <param name="group">The group. An empty id means create.</param>
     /// <returns>The stored group, with its id.</returns>
+    /// <exception cref="ArgumentException">The name is one <see cref="GroupName"/> refuses.</exception>
+    /// <exception cref="GroupNameTakenException">Another group has the name.</exception>
+    /// <exception cref="GroupGoneException">
+    /// The id is given and no group has it, or the group was deleted while this saved it.
+    /// </exception>
     public SettingsGroup SaveSettingsGroup(SettingsGroup group)
     {
         ArgumentNullException.ThrowIfNull(group);
+        group.Name = Named(group.Name);
 
         using var context = CreateContext();
 
@@ -565,23 +641,29 @@ public class PluginDatabase
         }
         else
         {
-            var existing = context.SettingsGroups.FirstOrDefault(g => g.Id == group.Id);
-            if (existing is null)
-            {
-                context.SettingsGroups.Add(group);
-            }
-            else
-            {
-                existing.Name = group.Name;
-                existing.Priority = group.Priority;
-                existing.SettingsJson = group.SettingsJson;
-                existing.NotificationsJson = group.NotificationsJson;
-            }
+            // An id means update, never create: a group deleted since the caller looked it up
+            // stays deleted.
+            var existing = context.SettingsGroups.FirstOrDefault(g => g.Id == group.Id)
+                ?? throw new GroupGoneException(group.Id);
+
+            existing.Name = group.Name;
+            existing.Priority = group.Priority;
+            existing.SettingsJson = group.SettingsJson;
+            existing.NotificationsJson = group.NotificationsJson;
+
+            // Written even when nothing changed. EF sends no UPDATE for unchanged values, so
+            // a delete landing after the read went unseen and the save reported success.
+            context.Entry(existing).Property(g => g.Name).IsModified = true;
         }
 
         try
         {
             context.SaveChanges();
+        }
+        catch (DbUpdateConcurrencyException gone)
+        {
+            // Deleted between the read above and this write, so the update touched no row.
+            throw new GroupGoneException(group.Id, gone);
         }
         catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: raw.SQLITE_CONSTRAINT_UNIQUE } refused
             && refused.Message.Contains("SettingsGroups.Name", StringComparison.Ordinal))
@@ -606,17 +688,13 @@ public class PluginDatabase
     public void RemoveSettingsGroup(Guid id)
     {
         using var context = CreateContext();
+        using var transaction = context.Database.BeginTransaction();
 
-        var existing = context.SettingsGroups.FirstOrDefault(g => g.Id == id);
-        if (existing is null)
-        {
-            return;
-        }
-
-        context.SettingsGroupMembers.RemoveRange(
-            context.SettingsGroupMembers.Where(m => m.GroupId == id));
-        context.SettingsGroups.Remove(existing);
-        context.SaveChanges();
+        // By statement, with nothing read first: two deletes of one group at once each read the
+        // row, and the second found it gone on writing, which EF threw as a concurrency error.
+        context.SettingsGroupMembers.Where(m => m.GroupId == id).ExecuteDelete();
+        context.SettingsGroups.Where(g => g.Id == id).ExecuteDelete();
+        transaction.Commit();
     }
 
     /// <summary>
@@ -638,9 +716,18 @@ public class PluginDatabase
     /// </summary>
     /// <param name="groupId">The group id.</param>
     /// <param name="userIds">Who should be in it afterwards.</param>
+    /// <exception cref="GroupGoneException">No group has the id, or it was deleted meanwhile.</exception>
     public void SetGroupMembers(Guid groupId, IEnumerable<Guid> userIds)
     {
         using var context = CreateContext();
+
+        // The group is looked for inside the write: a group deleted meanwhile got the members
+        // all the same, rows no group reads, and the route answered 200 with them.
+        using var transaction = context.Database.BeginTransaction();
+        if (!context.SettingsGroups.Any(g => g.Id == groupId))
+        {
+            throw new GroupGoneException(groupId);
+        }
 
         context.SettingsGroupMembers.RemoveRange(
             context.SettingsGroupMembers.Where(m => m.GroupId == groupId));
@@ -655,6 +742,7 @@ public class PluginDatabase
         }
 
         context.SaveChanges();
+        transaction.Commit();
     }
 
     /// <summary>
@@ -770,6 +858,8 @@ public class PluginDatabase
 
         foreach (var (group, members) in groups)
         {
+            group.Name = Named(group.Name);
+
             // The id the file carries, so restoring one onto the server it came from
             // changes nothing: groups sharing a priority are ordered by id, and a fresh
             // one would silently reorder them.
@@ -1011,7 +1101,7 @@ public class PluginDatabase
         using var context = CreateContext();
         return [.. context.AwaitedTitles
             .AsNoTracking()
-            .Where(a => a.UserId == userId)
+            .Where(a => a.UserId == userId && a.AnnouncedAt == null)
             .OrderByDescending(a => a.AddedAt)];
     }
 
@@ -1027,17 +1117,28 @@ public class PluginDatabase
         using var context = CreateContext();
         using var transaction = context.Database.BeginTransaction();
 
-        if (context.AwaitedTitles.Any(a => a.UserId == title.UserId && a.MediaType == title.MediaType && a.TmdbId == title.TmdbId))
+        var same = context.AwaitedTitles.SingleOrDefault(a => a.UserId == title.UserId && a.MediaType == title.MediaType && a.TmdbId == title.TmdbId);
+        if (same is { AnnouncedAt: null })
         {
             return AwaitResult.AlreadyAwaited;
         }
 
-        if (context.AwaitedTitles.Count(a => a.UserId == title.UserId) >= AwaitedTitles.MostAwaited)
+        // Titles they were told about are not on their list any more.
+        if (context.AwaitedTitles.Count(a => a.UserId == title.UserId && a.AnnouncedAt == null) >= AwaitedTitles.MostAwaited)
         {
             return AwaitResult.Full;
         }
 
-        context.AwaitedTitles.Add(title);
+        if (same is null)
+        {
+            context.AwaitedTitles.Add(title);
+        }
+        else
+        {
+            // Told about before, and gone since: a fresh wait for the same title.
+            Wait(same, title);
+        }
+
         context.SaveChanges();
         transaction.Commit();
         return AwaitResult.Added;
@@ -1054,7 +1155,7 @@ public class PluginDatabase
     {
         using var context = CreateContext();
         return context.AwaitedTitles
-            .Where(a => a.UserId == userId && a.MediaType == mediaType && a.TmdbId == tmdbId)
+            .Where(a => a.UserId == userId && a.MediaType == mediaType && a.TmdbId == tmdbId && a.AnnouncedAt == null)
             .ExecuteDelete() > 0;
     }
 
@@ -1066,7 +1167,7 @@ public class PluginDatabase
     /// <param name="tvdbId">Its TVDB id, when Jellyfin knows it.</param>
     /// <param name="itemId">What arrived, kept for the people a pause holds back.</param>
     /// <param name="decide">What each waiting row comes to.</param>
-    /// <returns>The rows to announce now, which are off the table.</returns>
+    /// <returns>The rows to announce now, kept as told.</returns>
     /// <remarks>
     /// One transaction, so two arrivals of the same title at once, two episodes of a season
     /// that came in one go, cannot both announce it: the second finds nobody waiting.
@@ -1085,14 +1186,8 @@ public class PluginDatabase
             return [];
         }
 
-        // Ids are positive, so -1 matches nothing.
-        var tmdb = tmdbId ?? -1;
-        var tvdb = tvdbId ?? -1;
-
         IQueryable<AwaitedTitle> Waiting(IQueryable<AwaitedTitle> rows) =>
-            rows.Where(a => a.MediaType == mediaType
-                && a.ArrivedItemId == null
-                && (a.TmdbId == tmdb || a.TvdbId == tvdb));
+            OfTitle(rows, mediaType, tmdbId, tvdbId).Where(a => a.ArrivedItemId == null);
 
         // Read first, without the write lock: a library scan adds thousands of items that
         // nobody waits for, and each would otherwise hold the lock for nothing.
@@ -1111,21 +1206,131 @@ public class PluginDatabase
     /// Settles the arrivals a pause held back.
     /// </summary>
     /// <param name="decide">What each held row comes to now.</param>
-    /// <returns>The rows to announce now, which are off the table.</returns>
+    /// <returns>The rows to announce now, kept as told.</returns>
     public List<AwaitedTitle> SettleHeld(Func<AwaitedTitle, AwaitedOutcome> decide)
     {
         ArgumentNullException.ThrowIfNull(decide);
-        return Settle(rows => rows.Where(a => a.ArrivedItemId != null), decide, arrived: null);
+        return Settle(rows => rows.Where(a => a.ArrivedItemId != null && a.AnnouncedAt == null), decide, arrived: null);
+    }
+
+    /// <summary>
+    /// Who the new item message about a title leaves out: the people who waited for it and
+    /// whose arrival is settled (#289).
+    /// </summary>
+    /// <param name="mediaType">The kind of title.</param>
+    /// <param name="tmdbId">Its TMDB id, when Jellyfin knows it.</param>
+    /// <param name="tvdbId">Its TVDB id, when Jellyfin knows it.</param>
+    /// <param name="itemId">The item the message is about.</param>
+    /// <param name="since">The earliest telling about this item that belongs to the message.</param>
+    /// <param name="copiesSince">The earliest telling about another copy of the title that counts.</param>
+    /// <returns>The people, by their Jellyfin user id.</returns>
+    /// <remarks>
+    /// Told about this item since the message's arrival began; told about another copy of the
+    /// title, a 4K library beside the main one, since the second moment; or held by a pause,
+    /// which the task tells once it ends. Matched by the title's ids rather than by the item,
+    /// since each copy is an item of its own.
+    /// </remarks>
+    public HashSet<Guid> WhoWaitedFor(string mediaType, int? tmdbId, int? tvdbId, Guid itemId, DateTime since, DateTime copiesSince)
+    {
+        if (tmdbId is null && tvdbId is null)
+        {
+            return [];
+        }
+
+        using var context = CreateContext();
+        return [.. OfTitle(context.AwaitedTitles.AsNoTracking(), mediaType, tmdbId, tvdbId)
+            .Where(a => a.ArrivedItemId != null
+                && (a.AnnouncedAt == null
+                    || (a.ArrivedItemId == itemId && a.AnnouncedAt >= since)
+                    || (a.ArrivedItemId != itemId && a.AnnouncedAt >= copiesSince)))
+            .Select(a => a.UserId)];
+    }
+
+    /// <summary>
+    /// Whether a new item message of a kind may have somebody to leave out, which is when one
+    /// without its title's id is worth holding for the id (#289).
+    /// </summary>
+    /// <param name="mediaType">The kind of title.</param>
+    /// <param name="toldSince">The earliest telling a copy of its title would still leave out.</param>
+    /// <returns>
+    /// <c>true</c> while somebody waits for a title of that kind, a pause holds one back from
+    /// somebody, or somebody was told about one since the moment.
+    /// </returns>
+    public bool MayLeaveSomebodyOut(string mediaType, DateTime toldSince)
+    {
+        using var context = CreateContext();
+        return context.AwaitedTitles.Any(a => a.MediaType == mediaType
+            && (a.AnnouncedAt == null || a.AnnouncedAt >= toldSince));
+    }
+
+    // The rows about a title, by its kind and either of its ids. One place, so the arrival a
+    // person is told about and the new item message that leaves them out match the same rows.
+    private static IQueryable<AwaitedTitle> OfTitle(IQueryable<AwaitedTitle> rows, string mediaType, int? tmdbId, int? tvdbId)
+    {
+        // Ids are positive, so -1 matches nothing.
+        var tmdb = tmdbId ?? -1;
+        var tvdb = tvdbId ?? -1;
+
+        return rows.Where(a => a.MediaType == mediaType && (a.TmdbId == tmdb || a.TvdbId == tvdb));
+    }
+
+    /// <summary>
+    /// Puts arrivals back as held, when the message telling them never left: the awaited
+    /// titles task tells them at its next run (#289).
+    /// </summary>
+    /// <param name="told">The rows, as they were settled.</param>
+    /// <returns>How many were put back.</returns>
+    /// <remarks>
+    /// Loaded and saved rather than updated in place: the build for 10.11 runs on Jellyfin 12,
+    /// whose EF Core changed <c>ExecuteUpdate</c>.
+    /// </remarks>
+    public int Untell(IEnumerable<AwaitedTitle> told)
+    {
+        ArgumentNullException.ThrowIfNull(told);
+
+        using var context = CreateContext();
+        using var transaction = context.Database.BeginTransaction();
+        var changed = 0;
+
+        foreach (var sent in told)
+        {
+            var row = context.AwaitedTitles.SingleOrDefault(a => a.UserId == sent.UserId && a.MediaType == sent.MediaType && a.TmdbId == sent.TmdbId);
+
+            // Only the telling that failed: a row told again since, or waited for afresh, is
+            // left as it is.
+            if (row is { AnnouncedAt: { } announced } && announced == sent.AnnouncedAt)
+            {
+                row.AnnouncedAt = null;
+                changed++;
+            }
+        }
+
+        context.SaveChanges();
+        transaction.Commit();
+        return changed;
+    }
+
+    /// <summary>
+    /// Forgets who was told about what before a moment.
+    /// </summary>
+    /// <param name="cutoff">Every telling before it goes.</param>
+    /// <returns>How many were forgotten.</returns>
+    public int ForgetAnnouncedBefore(DateTime cutoff)
+    {
+        using var context = CreateContext();
+        return context.AwaitedTitles
+            .Where(a => a.AnnouncedAt != null && a.AnnouncedAt < cutoff)
+            .ExecuteDelete();
     }
 
     /// <summary>
     /// Every title everyone waits for, for a backup.
     /// </summary>
-    /// <returns>The titles.</returns>
+    /// <returns>The titles, without the ones people were told about.</returns>
     public List<AwaitedTitle> AllAwaitedTitles()
     {
         using var context = CreateContext();
-        return [.. context.AwaitedTitles.AsNoTracking()];
+        return [.. context.AwaitedTitles.AsNoTracking().Where(a => a.AnnouncedAt == null)];
     }
 
     /// <summary>
@@ -1139,10 +1344,36 @@ public class PluginDatabase
         using var context = CreateContext();
         using var transaction = context.Database.BeginTransaction();
 
-        context.AwaitedTitles.ExecuteDelete();
-        context.AwaitedTitles.AddRange(titles);
+        // Who was just told stays told, unless the backup waits for that same title again.
+        context.AwaitedTitles.Where(a => a.AnnouncedAt == null).ExecuteDelete();
+        var told = context.AwaitedTitles.ToList();
+
+        foreach (var title in titles)
+        {
+            var same = told.Find(a => a.UserId == title.UserId && a.MediaType == title.MediaType && a.TmdbId == title.TmdbId);
+            if (same is null)
+            {
+                context.AwaitedTitles.Add(title);
+            }
+            else
+            {
+                Wait(same, title);
+            }
+        }
+
         context.SaveChanges();
         transaction.Commit();
+    }
+
+    // A row told about before becomes this wait. Updated in place: its key is the same.
+    private static void Wait(AwaitedTitle row, AwaitedTitle wait)
+    {
+        row.TvdbId = wait.TvdbId;
+        row.Title = wait.Title;
+        row.Year = wait.Year;
+        row.AddedAt = wait.AddedAt;
+        row.ArrivedItemId = wait.ArrivedItemId;
+        row.AnnouncedAt = null;
     }
 
     private List<AwaitedTitle> Settle(
@@ -1154,6 +1385,7 @@ public class PluginDatabase
         using var transaction = context.Database.BeginTransaction();
 
         var announce = new List<AwaitedTitle>();
+        var now = DateTime.UtcNow;
 
         foreach (var row in which(context.AwaitedTitles).ToList())
         {
@@ -1161,7 +1393,10 @@ public class PluginDatabase
             {
                 case AwaitedOutcome.Announce:
                     announce.Add(row);
-                    context.AwaitedTitles.Remove(row);
+                    // Kept as told rather than deleted, so the new item message about the same
+                    // title leaves them out (#289). Forgotten a little over a day later.
+                    row.ArrivedItemId ??= arrived;
+                    row.AnnouncedAt = now;
                     break;
                 case AwaitedOutcome.Drop:
                     context.AwaitedTitles.Remove(row);
@@ -1307,7 +1542,7 @@ public class PluginDatabase
             // which counts characters where the route counts UTF-16 units and stops at the
             // first NUL: a token the route refuses could have stayed. Read without tracking
             // and removed by statement, like the step above, so that this writes nothing but
-            // the removals, whatever an earlier step left in the context.
+            // the removals.
             var past = context.DeviceTokens
                 .AsNoTracking()
                 .Select(t => new { t.DeviceId, t.Token })
@@ -1335,6 +1570,61 @@ public class PluginDatabase
             _logger?.LogWarning(
                 ex,
                 "Could not remove the registrations whose push token is too long. This is tried again on the next start");
+        }
+    }
+
+    // The name tidied, or an exception when the rule refuses it: the routes and a restore say
+    // why before they get here, so this is for a writer that did not ask.
+    private static string Named(string? name) =>
+        GroupName.Problem(name) is { } problem ? throw new ArgumentException(problem, nameof(name)) : GroupName.Tidy(name);
+
+    /// <summary>
+    /// Gives every stored group a name the rule takes: the builds before it stored any name, and
+    /// the server's own backup was then refused on restore for one. Each is repaired to the
+    /// nearest name taken, told apart from another that came out the same by a number, and the
+    /// log names each change. Not fatal: the next start tries again.
+    /// </summary>
+    /// <remarks>
+    /// The groups are loaded and saved rather than updated in place: the build for 10.11 runs on
+    /// Jellyfin 12 as well, whose EF Core changed <c>ExecuteUpdate</c>, and on 12 the plugin did
+    /// not start; BannedSymbols.txt refuses it now.
+    /// </remarks>
+    /// <param name="context">A context of its own, from <see cref="Step"/>.</param>
+    private void RepairGroupNames(StreamyfinDbContext context)
+    {
+        try
+        {
+            var groups = context.SettingsGroups.ToList();
+            bool Taken(string name) => GroupName.Problem(name) is null && GroupName.Tidy(name) == name;
+
+            // The names that are fine keep them, and a repaired name never takes one of them.
+            var used = new HashSet<string>(groups.Where(g => Taken(g.Name)).Select(g => g.Name), StringComparer.Ordinal);
+            var renamed = new List<string>();
+
+            foreach (var group in groups.Where(g => !Taken(g.Name)).ToList())
+            {
+                var name = GroupName.Repaired(group.Name);
+                for (var n = 2; !used.Add(name); n++)
+                {
+                    name = GroupName.WithSuffix(GroupName.Repaired(group.Name), $" ({n})");
+                }
+
+                group.Name = name;
+                renamed.Add($"{group.Id} to \"{name}\"");
+            }
+
+            if (renamed.Count > 0)
+            {
+                context.SaveChanges();
+                _logger?.LogWarning(
+                    "Renamed {Count} group(s) whose name the dashboard no longer takes: {Renamed}",
+                    renamed.Count,
+                    string.Join(", ", renamed));
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not repair the names of the groups. This is tried again on the next start");
         }
     }
 
