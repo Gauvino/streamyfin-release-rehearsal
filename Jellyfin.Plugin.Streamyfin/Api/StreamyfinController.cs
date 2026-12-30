@@ -1771,7 +1771,7 @@ public class StreamyfinController : ControllerBase
   /// <returns>The groups, least specific first, each with its members.</returns>
   [HttpGet("v1/groups")]
   [HttpGet("groups")]
-  [Authorize]
+  [Authorize(Policy = Policies.RequiresElevation)]
   [ProducesResponseType(StatusCodes.Status200OK)]
   public ActionResult<List<SettingsGroupDto>> GetSettingsGroups()
   {
