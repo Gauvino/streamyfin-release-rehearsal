@@ -162,13 +162,32 @@
 .sf-page .sf-row.is-free [data-control] { opacity: 0.75; }
 .sf-page .sf-head { display: flex; align-items: center; gap: 0.8rem; }
 .sf-page .sf-name { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--sf-ink); font-size: 1.02rem; }
+/* On a setting's row, what follows the name goes to a second line only when the name's longest
+   word, or its key, would run under it, as on a phone. The box and the name stay together. */
+.sf-page .sf-row[data-key] > .sf-head { flex-wrap: wrap; row-gap: 0.5rem; }
+.sf-page .sf-lead { display: flex; align-items: center; gap: 0.8rem; flex: 1 1 auto; width: min-content; min-width: 0; }
+.sf-page .sf-lead > .sf-name { overflow-wrap: break-word; }
+/* The same on the Home tab, whose rows have a name and no box beside it. */
+.sf-page .sf-home .sf-row > .sf-head { flex-wrap: wrap; row-gap: 0.5rem; }
+.sf-page .sf-home .sf-row > .sf-head > .sf-name { width: min-content; overflow-wrap: break-word; }
 .sf-page .sf-key { display: block; font-style: normal; font-size: 0.76rem; color: var(--sf-key); font-weight: 400; font-family: var(--sf-mono); margin-top: 0.1rem; }
 .sf-page .is-keyless .sf-key:not(.sf-keep) { display: none; }
+.sf-page .sf-banner .sf-key { overflow-wrap: anywhere; }
 .sf-page .sf-desc { margin: 0.45rem 0 0; font-size: 0.92rem; color: var(--sf-ink-3); }
 .sf-page .sf-desc strong { color: var(--sf-pin); font-weight: 600; }
 /* What is wrong with a value, an empty list's one line, and what a row needs to be read
    (sf-keep), stay with the help off. */
 .sf-page .is-terse .sf-desc:not(.sf-problem):not(.sf-empty):not(.sf-keep) { display: none; }
+/* Which app reads the setting. It stays with the help off: who hides the help still locks settings.
+   The warning is carried by the text and a mark, not by a background. */
+.sf-page .sf-reads { display: flex; align-items: flex-start; gap: 0.4rem; margin: 0.4rem 0 0; font-size: 0.86rem; color: var(--sf-ink-3); }
+.sf-page .sf-reads.is-warn { color: var(--sf-said-maybe); font-weight: 600; }
+.sf-page .sf-reads svg { flex: none; width: 1.05rem; height: 1.05rem; margin-top: 0.12rem; }
+/* What the server saw: one line above the rows. */
+.sf-page .sf-seen { display: flex; align-items: flex-start; gap: 0.5rem; margin: 0 0 1rem; font-size: 0.92rem; color: var(--sf-ink-2); }
+.sf-page .sf-seen svg { flex: none; width: 18px; height: 18px; margin-top: 0.15rem; color: var(--sf-ink-3); }
+.sf-page .sf-seen-versions { font-family: var(--sf-mono); font-size: 0.82rem; color: var(--sf-ink-3); font-variant-numeric: tabular-nums; }
+.sf-page .sf-reads svg, .sf-page .sf-seen svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sf-page .sf-why { margin: 0.4rem 0 0; font-size: 0.88rem; font-style: italic; color: var(--sf-ink-3); }
 .sf-page .is-inert .sf-why { color: var(--sf-pin); }
 .sf-page .sf-problem { margin: 0.4rem 0 0; font-size: 0.88rem; color: var(--sf-danger); }
@@ -201,11 +220,13 @@
     border-radius: 0.3em; padding: 0.6em 0.85em; font-size: 0.98rem;
 }
 .sf-page .sf-number:focus, .sf-page .sf-text:focus, .sf-page .sf-select:focus, .sf-page .sf-list:focus { border-color: var(--sf-ac); outline: none; }
-.sf-page .sf-number { width: 9rem; text-align: right; font-variant-numeric: tabular-nums; }
+.sf-page .sf-number { flex: none; width: 9rem; max-width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 /* The browser's up and down arrows sit inside the field, against the right-aligned
    digits. A gap keeps the two apart, and the colour scheme draws the arrows in the
    page's theme instead of as a white box on a dark page. */
 .sf-page .sf-number::-webkit-inner-spin-button { margin-left: 0.6em; }
+/* An empty field that says its default: the arrows would take the end of it. */
+.sf-page .sf-number:placeholder-shown:not([placeholder=""])::-webkit-inner-spin-button { display: none; }
 .sf-page[data-sf-theme="dark"] .sf-number { color-scheme: dark; }
 .sf-page[data-sf-theme="light"] .sf-number { color-scheme: light; }
 .sf-page .sf-text { flex: 1 1 12rem; min-width: 0; }
@@ -213,6 +234,7 @@
 .sf-page .sf-list { flex: 1 1 100%; min-height: 4rem; resize: vertical; font-family: var(--sf-mono); font-size: 0.86rem; }
 .sf-page .sf-list::placeholder { color: var(--sf-ink-3); font-family: inherit; }
 .sf-page .sf-number::placeholder, .sf-page .sf-text::placeholder { color: var(--sf-ink-3); font-style: italic; }
+.sf-page .sf-number::placeholder { padding-right: 0.15em; }
 .sf-page .is-invalid [data-control] { border-color: var(--sf-danger); }
 .sf-page .sf-reveal {
     cursor: pointer; background: var(--sf-raised); border: 0; color: var(--sf-ink);
@@ -234,7 +256,8 @@
 
 /* The three states, as one segmented control per row. Only the pressed segment
    carries a fill; the other two are quiet text until the pointer is over the row. */
-.sf-page .sf-state { display: inline-flex; gap: 2px; margin-left: auto; padding: 2px; border: 1px solid transparent; border-radius: 999px; flex: none; transition: border-color 0.15s; }
+.sf-page .sf-ends { display: flex; align-items: center; gap: 0.8rem; margin-left: auto; flex: none; }
+.sf-page .sf-state { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid transparent; border-radius: 999px; flex: none; transition: border-color 0.15s; }
 .sf-page .sf-row:hover .sf-state, .sf-page .sf-state:focus-within { border-color: var(--sf-line); }
 .sf-page .sf-state button {
     border: 0; background: transparent; cursor: pointer; font-size: 0.78rem; font-weight: 700;
@@ -249,11 +272,11 @@
 /* The save dock stays in view at the bottom from the first edit on. */
 .sf-page .sf-dock {
     position: sticky; bottom: 1.4rem; z-index: 5; width: max-content; max-width: 100%; margin: 1.6rem auto 0;
-    display: flex; align-items: center; gap: 0.9rem; background: var(--sf-dock);
+    display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.5rem 0.9rem; background: var(--sf-dock);
     -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
-    border: 1px solid var(--sf-line); border-radius: 999px; padding: 0.55rem 0.6rem 0.55rem 1.3rem; box-shadow: var(--sf-shadow);
+    border: 1px solid var(--sf-line); border-radius: 2rem; padding: 0.55rem 0.6rem 0.55rem 1.3rem; box-shadow: var(--sf-shadow);
 }
-.sf-page .sf-dock-text { font-size: 0.95rem; color: var(--sf-ink-2); font-variant-numeric: tabular-nums; }
+.sf-page .sf-dock-text { margin-right: auto; font-size: 0.95rem; color: var(--sf-ink-2); font-variant-numeric: tabular-nums; }
 .sf-page .sf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sf-pin); display: inline-block; margin-right: 0.5rem; }
 .sf-page .sf-btn {
     cursor: pointer; border: 0; background: var(--sf-raised); color: var(--sf-ink);
@@ -486,5 +509,15 @@
 .sf-page .sf-card.is-dragging { opacity: 0.45; }
 .sf-page .sf-card.is-drop-target { outline: 2px dashed var(--sf-ac); outline-offset: 2px; }
 .sf-page .sf-kind-help { column-span: all; margin: 0 0 0.6rem; }
+.sf-page .sf-kind-help + .sf-reads { column-span: all; margin: 0 0 0.6rem; }
+/* On a phone, what an event does goes under its name, and what fills a section under its title:
+   beside them, a list and two arrows left a word or a letter of either in view. */
+@container (max-width: 34em) {
+    .sf-page .sf-event { flex-wrap: wrap; }
+    .sf-page .sf-event .sf-event-text { flex-basis: 100%; }
+    .sf-page .sf-home .sf-card > header { flex-wrap: wrap; }
+    .sf-page .sf-home .sf-card > header .sf-text { flex-basis: 6rem; }
+    .sf-page .sf-home .sf-card > header .sf-count { order: 1; flex-basis: 100%; margin-left: 0; }
+}
 /* Read out, not shown. */
 .sf-page .sf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

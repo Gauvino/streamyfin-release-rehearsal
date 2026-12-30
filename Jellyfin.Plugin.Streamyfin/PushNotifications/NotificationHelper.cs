@@ -11,7 +11,9 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Streamyfin.Configuration.Notifications;
 using Jellyfin.Plugin.Streamyfin.Db;
 using Jellyfin.Plugin.Streamyfin.Extensions;
@@ -277,6 +279,36 @@ public class NotificationHelper
         Func<Audience, ExpoNotificationRequest[]> write,
         NotificationSubject? subject = null,
         IShowWatching? watching = null,
+        Action<IReadOnlyCollection<Guid>>? telling = null) =>
+        PrepareForEvent(eventKey, server, byDefault, andAlso, write, subject, watching, telling) is { } send
+            ? await send().ConfigureAwait(false)
+            : null;
+
+    /// <summary>
+    /// Everything <see cref="SendForEvent"/> does before the first request to Expo: works out who
+    /// is told, and writes the messages.
+    /// </summary>
+    /// <param name="eventKey">The event, by the key the configuration and the page use.</param>
+    /// <param name="server">What the server says about it, which may be nothing.</param>
+    /// <param name="byDefault">Who the event is for when no level says otherwise.</param>
+    /// <param name="andAlso">A rule the event cannot be given away from, or <c>null</c>.</param>
+    /// <param name="write">Writes the messages for one audience, called once per audience.</param>
+    /// <param name="subject">What the event is about, or the event alone.</param>
+    /// <param name="watching">How to ask whether somebody follows a show, for new episodes.</param>
+    /// <param name="telling">Hears who it goes to, by Jellyfin user id, before the messages are written.</param>
+    /// <returns>The send, to start once, or null when nobody is to be told.</returns>
+    /// <remarks>
+    /// Not async, on purpose: a read that fails throws here, when nobody was told anything, so a
+    /// caller can try again. Once the send started, a failure may have reached somebody (#395).
+    /// </remarks>
+    internal Func<Task<ExpoNotificationResponse?>>? PrepareForEvent(
+        string eventKey,
+        NotificationConfiguration? server,
+        Func<User, bool> byDefault,
+        Func<User, bool>? andAlso,
+        Func<Audience, ExpoNotificationRequest[]> write,
+        NotificationSubject? subject = null,
+        IShowWatching? watching = null,
         Action<IReadOnlyCollection<Guid>>? telling = null)
     {
         ArgumentNullException.ThrowIfNull(byDefault);
@@ -320,7 +352,7 @@ public class NotificationHelper
 
         telling?.Invoke([.. recipients.Select(device => device.UserId).Distinct()]);
 
-        return await SendToDevices(recipients, write, about).ConfigureAwait(false);
+        return PrepareForDevices(recipients, write, about, refused: null);
     }
 
     /// <summary>
@@ -394,7 +426,17 @@ public class NotificationHelper
         IEnumerable<DeviceToken> devices,
         Func<Audience, ExpoNotificationRequest[]> write,
         NotificationSubject? subject = null,
-        Action<HttpStatusCode>? refused = null)
+        Action<HttpStatusCode>? refused = null) =>
+        PrepareForDevices(devices, write, subject, refused) is { } send
+            ? await send().ConfigureAwait(false)
+            : null;
+
+    // Writes the messages. The send it hands back is all that talks to Expo.
+    private Func<Task<ExpoNotificationResponse?>>? PrepareForDevices(
+        IEnumerable<DeviceToken> devices,
+        Func<Audience, ExpoNotificationRequest[]> write,
+        NotificationSubject? subject,
+        Action<HttpStatusCode>? refused)
     {
         ArgumentNullException.ThrowIfNull(devices);
         ArgumentNullException.ThrowIfNull(write);
@@ -423,13 +465,16 @@ public class NotificationHelper
             }
         }
 
-        _logger?.LogInformation(
-            "Sending {Messages} notification(s) to {Devices} device(s), written {Audiences} time(s)",
-            messages.Count,
-            groups.Sum(group => group.Tokens.Count),
-            groups.Count);
+        return () =>
+        {
+            _logger?.LogInformation(
+                "Sending {Messages} notification(s) to {Devices} device(s), written {Audiences} time(s)",
+                messages.Count,
+                groups.Sum(group => group.Tokens.Count),
+                groups.Count);
 
-        return await SendBatches([.. messages], refused).ConfigureAwait(false);
+            return SendBatches([.. messages], refused);
+        };
     }
 
     /// <summary>
@@ -472,6 +517,70 @@ public class NotificationHelper
                 && (told.TryGetValue(token.UserId, out var may) ? may : told[token.UserId] = MayBeTold(userById(token.UserId), _ => true)))
             .ToList();
     }
+
+    /// <summary>
+    /// Whether what an account may open depends on a title's metadata: a maximum rating, blocked
+    /// or allowed tags, or unrated items blocked (#296).
+    /// </summary>
+    /// <param name="user">The account.</param>
+    /// <returns><c>true</c> when it can only be told about a title once its metadata came.</returns>
+    /// <remarks>
+    /// The four things Jellyfin's <c>BaseItem.IsParentalAllowed</c> reads.
+    /// </remarks>
+    internal static bool HasParentalControl(User user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        return user.MaxParentalRatingScore.HasValue
+            || user.GetPreference(PreferenceKind.BlockedTags).Length > 0
+            || user.GetPreference(PreferenceKind.AllowedTags).Length > 0
+            || user.GetPreference(PreferenceKind.BlockUnratedItems).Length > 0;
+    }
+
+    /// <summary>
+    /// Narrows who a message goes to down to one of its sends.
+    /// </summary>
+    /// <param name="recipients">Who this send goes to.</param>
+    /// <param name="goesTo">Who the whole message goes to.</param>
+    /// <returns>The question to ask about a user.</returns>
+    internal static Func<User, bool> Only(Recipients recipients, Func<User, bool> goesTo)
+    {
+        ArgumentNullException.ThrowIfNull(goesTo);
+
+        return recipients switch
+        {
+            Recipients.WithoutParentalControl => user => !HasParentalControl(user) && goesTo(user),
+            Recipients.WithParentalControl => user => HasParentalControl(user) && goesTo(user),
+            _ => goesTo
+        };
+    }
+
+    /// <summary>
+    /// How many accounts with parental control have a device and may still be told anything.
+    /// </summary>
+    /// <param name="devices">The registered devices.</param>
+    /// <param name="userById">The account an id names, or <c>null</c> when there is none.</param>
+    /// <returns>The number of accounts, each looked up once.</returns>
+    internal static int WithParentalControl(IEnumerable<DeviceToken> devices, Func<Guid, User?> userById)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
+        ArgumentNullException.ThrowIfNull(userById);
+
+        return devices
+            .Select(device => device.UserId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Count(id => MayBeTold(userById(id), HasParentalControl));
+    }
+
+    /// <summary>
+    /// How many accounts with parental control have a device on this server.
+    /// </summary>
+    /// <returns>The number of accounts.</returns>
+    public int WithParentalControl() =>
+        _userManager is null
+            ? 0
+            : WithParentalControl(StreamyfinPlugin.Instance?.Database.GetAllDeviceTokens() ?? [], _userManager.GetUserById);
 
     /// <summary>
     /// Whether a user may be told about every one of these items.

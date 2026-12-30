@@ -4,6 +4,13 @@ export const DEFAULT_URL = window.ApiClient.getUrl('streamyfin/config/default');
 export const NOTIFICATION_URL = window.ApiClient.getUrl('streamyfin/notification');
 export const tools = {jsYaml: undefined};
 
+// In the dashboard's language once shared.js has read the texts, in English until then.
+const t = (text, values = {}) => (window.Streamyfin?.translate?.(text) ?? text)
+    .replace(/\{(\w+)\}/g, (left, name) => values[name] ?? left);
+
+// A text written here and translated where it is shown, since this runs before the texts are read.
+const later = (text) => text;
+
 // Answers that change only when the plugin is updated or the server's libraries move,
 // kept a few minutes. Every move between tabs asked for the same descriptions again, one
 // round trip after the other: nothing at home, most of a second on a phone or a VPN.
@@ -44,9 +51,123 @@ export const KEPT_DESCRIPTIONS = [
     "streamyfin/v1/settings/form",
     "streamyfin/v1/notifications/form",
     "streamyfin/v1/notifications/events",
+    "streamyfin/v1/devices/versions",
 ];
 export const warmKept = () => {
     for (const path of KEPT_DESCRIPTIONS) readKept(path).catch(() => {});
+};
+
+// How many devices run each version of the app, account by account, or null when the server did
+// not say: the pages work without it.
+export const readDevices = () => readKept("streamyfin/v1/devices/versions")
+    .then((answer) => (answer?.users ? answer : null))
+    .catch(() => null);
+
+const plainId = (id) => String(id).replace(/-/g, "").toLowerCase();
+
+/** The devices of some people, or everyone's when `ids` is left out: how many, and of each version. */
+export const devicesOf = (answer, ids) => {
+    if (!answer) return null;
+
+    const wanted = ids && new Set(ids.map(plainId));
+    const versions = {};
+    for (const [id, theirs] of Object.entries(answer.users)) {
+        if (wanted && !wanted.has(plainId(id))) continue;
+        for (const [version, count] of Object.entries(theirs)) versions[version] = (versions[version] ?? 0) + count;
+    }
+    const total = Object.values(versions).reduce((sum, count) => sum + count, 0);
+    return { days: answer.days, latest: answer.latest, total, versions };
+};
+
+const compareVersions = (a, b) => {
+    const [left, right] = [a, b].map((version) => version.split(".").map(Number));
+    const at = left.findIndex((part, index) => part !== right[index]);
+    return at < 0 ? 0 : left[at] - right[at];
+};
+
+// A version as the server writes it. ">0.55.2" is the one after that, which has no number yet:
+// any version past 0.55.2 is 0.55.3 or more.
+const versionFrom = (written) => {
+    if (!written.startsWith(">")) return written;
+    const [major, minor, patch] = written.slice(1).split(".").map(Number);
+    return `${major}.${minor}.${patch + 1}`;
+};
+
+const shortVersion = (version) => version.replace(/^(\d+\.\d+)\.0$/, "$1");
+
+/**
+ * What to say of the apps that read a setting, or null when there is nothing worth saying.
+ *
+ * @param field Its `since`, `until` and `unread`, as the form gives them. `server` when the
+ *     server acts on it too, so it changes something whatever the apps are.
+ * @param state "free", "suggested" or "locked".
+ * @param seen What devicesOf answered.
+ */
+export const appReads = ({ since, until, unread, server = false }, state, seen) => {
+    const set = state !== "free";
+    const say = (parts, warn = false) => ({ text: (warn ? [...parts, t("It changes nothing for now.")] : parts).join(" "), warn });
+
+    if (unread) return say([t("No app reads it yet.")], set);
+    if (!since && !until) return null;
+
+    const from = versionFrom(since ?? until);
+    const reading = Object.entries(seen?.versions ?? {})
+        .filter(([version]) => (compareVersions(version, from) >= 0) === Boolean(since))
+        .reduce((sum, [, count]) => sum + count, 0);
+    const counted = seen?.total ? [t("Devices that run it: {count} of {total}.", { count: reading, total: seen.total })] : [];
+
+    // Never a warning: a newer app can still carry the value over to what replaced the setting.
+    if (until) return say([t("Read by the app before {version}.", { version: shortVersion(from) }), ...counted]);
+
+    const read = since.startsWith(">")
+        ? t("Read by apps newer than {version}.", { version: since.slice(1) })
+        : t("Read by the app {version} and later.", { version: shortVersion(since) });
+    if (!seen) return null;
+    if (!seen.total) return compareVersions(from, seen.latest) > 0 ? say([read]) : null;
+    if (reading === seen.total || (reading > 0 && !set)) return null;
+    return say([read, ...counted], reading === 0 && set && !server);
+};
+
+const SEEN = {
+    server: {
+        some: later("Devices seen with the Streamyfin app in the last {days} days: {total}"),
+        none: later("No device has used the Streamyfin app on this server in the last {days} days."),
+    },
+    group: {
+        some: later("Devices of this group seen with the Streamyfin app in the last {days} days: {total}"),
+        none: later("No device of this group has used the Streamyfin app in the last {days} days."),
+    },
+    user: {
+        some: later("Devices of this person seen with the Streamyfin app in the last {days} days: {total}"),
+        none: later("No device of this person has used the Streamyfin app in the last {days} days."),
+    },
+};
+
+/** The line above the settings: how many devices the sentences under them count, and their versions. */
+export const drawSeen = (line, seen, whose = "server") => {
+    line.hidden = !seen;
+    if (!seen) return;
+
+    const phone = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    phone.setAttribute("viewBox", "0 0 24 24");
+    phone.setAttribute("aria-hidden", "true");
+    const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    shape.setAttribute("d", "M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 17.5h2");
+    phone.appendChild(shape);
+
+    const text = document.createElement("span");
+    text.textContent = t(SEEN[whose][seen.total ? "some" : "none"], { days: seen.days, total: seen.total });
+    if (seen.total) {
+        const versions = document.createElement("span");
+        versions.className = "sf-seen-versions";
+        versions.textContent = Object.entries(seen.versions)
+            .sort(([a], [b]) => compareVersions(b, a))
+            // Unbreakable inside one version, so a long list wraps between two.
+            .map(([version, count]) => `${version}\u00a0×\u00a0${count}`)
+            .join(" · ");
+        text.append(" ", versions);
+    }
+    line.replaceChildren(phone, text);
 };
 
 // Asking the server to try an address, for whichever page drew the button. Here rather
@@ -142,7 +263,7 @@ const DISPLAY_SWITCHES = [
 const paintSwitch = (toggle, on) => {
     toggle.setAttribute("aria-pressed", String(on));
     const pip = toggle.querySelector(".sf-pip");
-    if (pip) pip.textContent = on ? "ON" : "OFF";
+    if (pip) pip.textContent = on ? t("ON") : t("OFF");
 };
 
 // A card a page draws outside its form follows the switches by carrying this attribute:
@@ -220,32 +341,32 @@ export const wireDisplaySwitches = (view, signal, apply) => {
 // the Application tab, a level's on the Targeting tab, and the two boxes alone where
 // nothing is free or locked. Its cross and the Legend switch close it on every tab.
 const BOXES = [
-    ["box", "on", "On", null],
-    ["box", "off", "Off", null],
+    ["box", "on", later("On"), null],
+    ["box", "off", later("Off"), null],
 ];
 const LEGENDS = {
     settings: {
-        states: ["How a setting reaches users", [
-            ["edge", "free", "Free", "each user decides"],
-            ["edge", "suggested", "Suggested", "your value, set once as each user's starting point"],
-            ["edge", "locked", "Locked", "your value, and users cannot change it"],
+        states: [later("How a setting reaches users"), [
+            ["edge", "free", later("Free"), later("each user decides")],
+            ["edge", "suggested", later("Suggested"), later("your value, set once as each user's starting point")],
+            ["edge", "locked", later("Locked"), later("your value, and users cannot change it")],
         ]],
-        boxes: ["What a box says", [...BOXES, ["box", "unset", "Not set", "the app uses its own default"]]],
-        note: "Only what you set here travels. Everything else stays the app's own default.",
+        boxes: [later("What a box says"), [...BOXES, ["box", "unset", later("Not set"), later("the app uses its own default")]]],
+        note: later("Only what you set here travels. Everything else stays the app's own default."),
     },
     // A level has no Free and no unset box: a setting is overridden there or falls through.
     level: {
-        states: ["How this level reaches its users", [
-            ["edge", "suggested", "Suggested", "this level's value, set once as each user's starting point"],
-            ["edge", "locked", "Locked", "this level's value, and users cannot change it"],
-            ["edge", "free", "Not listed", "the level above decides"],
+        states: [later("How this level reaches its users"), [
+            ["edge", "suggested", later("Suggested"), later("this level's value, set once as each user's starting point")],
+            ["edge", "locked", later("Locked"), later("this level's value, and users cannot change it")],
+            ["edge", "free", later("Not listed"), later("the level above decides")],
         ]],
-        boxes: ["What a box says", BOXES],
+        boxes: [later("What a box says"), BOXES],
         note: null,
     },
     boxes: {
         states: null,
-        boxes: ["What a box says", BOXES],
+        boxes: [later("What a box says"), BOXES],
         note: null,
     },
 };
@@ -272,22 +393,22 @@ export const drawLegend = (mount, { kind = "settings" } = {}) => {
     const legend = LEGENDS[kind] ?? LEGENDS.settings;
     mount.replaceChildren();
     mount.classList.toggle("is-single", !legend.states);
-    mount.setAttribute("aria-label", legend.states ? "What the boxes and states mean" : "What the boxes mean");
+    mount.setAttribute("aria-label", legend.states ? t("What the boxes and states mean") : t("What the boxes mean"));
     for (const [heading, items] of [legend.states, legend.boxes].filter(Boolean)) {
         const column = document.createElement("div");
         column.className = "sf-legend-col";
         const title = document.createElement("p");
         title.className = "sf-legend-h";
-        title.textContent = heading;
+        title.textContent = t(heading);
         column.appendChild(title);
         for (const [shape, state, name, text] of items) {
             const item = document.createElement("div");
             item.className = "sf-legend-item";
             const words = document.createElement("span");
             const bold = document.createElement("b");
-            bold.textContent = name;
+            bold.textContent = t(name);
             words.appendChild(bold);
-            if (text) words.appendChild(document.createTextNode(` ${text}`));
+            if (text) words.appendChild(document.createTextNode(` ${t(text)}`));
             item.append(legendMark(shape, state), words);
             column.appendChild(item);
         }
@@ -296,7 +417,7 @@ export const drawLegend = (mount, { kind = "settings" } = {}) => {
     if (legend.note) {
         const note = document.createElement("p");
         note.className = "sf-legend-note";
-        note.textContent = legend.note;
+        note.textContent = t(legend.note);
         mount.appendChild(note);
     }
 };
@@ -317,6 +438,90 @@ export const probeIntegration = (kind, address) =>
             const error = rejected instanceof Error ? rejected : new Error("probe failed");
             throw Object.assign(error, { body, status: response?.status });
         });
+
+// region texts
+// The pages are written in English and each text is looked up by its English. The server gives
+// what it has in the dashboard's language; a text it does not have stays in English.
+let textsLanguage = "";
+let anyPageShown = false;
+const dashboardLanguage = () => {
+    const { lang } = document.documentElement;
+    return /^en\b/i.test(lang) ? "" : lang;
+};
+const readTexts = async () => {
+    textsLanguage = dashboardLanguage();
+    let texts;
+    if (textsLanguage) {
+        texts = await readJson(`streamyfin/v1/texts?language=${encodeURIComponent(textsLanguage)}`)
+            .then((answer) => new Map(Object.entries(answer)))
+            .catch((error) => console.error(error));
+    }
+    window.Streamyfin = { ...window.Streamyfin, translate: texts && ((text) => texts.get(text)) };
+};
+
+// Each page asks before it draws. The dashboard changes its language, or its user, without a
+// reload, while the pages keep what they drew from one showing to the next: only a reload puts
+// them all in the new one. Before any page was shown, the texts are only read again, so a
+// language that settles while the dashboard starts cannot reload it over and over.
+export const followLanguage = async () => {
+    if (dashboardLanguage() === textsLanguage) return;
+    if (!anyPageShown) {
+        await readTexts();
+        return;
+    }
+    window.location.reload();
+    await new Promise(() => {});
+};
+
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+const SHOWN_ATTRIBUTES = ["aria-label", "placeholder", "title"];
+
+// A sentence with a link or a bold word in it is one text, "Once saved, they <1>replace</1> it",
+// so a translation can order it its own way. The elements themselves are kept and only take new
+// words: nothing a translation holds is ever read as HTML.
+const translateSentence = (element, translate) => {
+    const inside = [...element.children];
+    const english = oneLine([...element.childNodes].map((node) => {
+        const at = inside.indexOf(node) + 1;
+        return at ? `<${at}>${node.textContent}</${at}>` : node.nodeValue ?? "";
+    }).join(""));
+    const parts = translate(english)?.split(/<(\d+)>(.*?)<\/\1>/s);
+    // One that lost or repeated an element would lose the link with it.
+    const kept = parts?.filter((part, at) => at % 3 === 1).map(Number).sort((a, b) => a - b);
+    if (kept?.length !== inside.length || kept.some((at, index) => at !== index + 1)) return;
+
+    element.replaceChildren(...parts.flatMap((part, at) => {
+        if (at % 3 === 0) return [document.createTextNode(part)];
+        if (at % 3 === 2) return [];
+        inside[part - 1].textContent = parts[at + 1];
+        return [inside[part - 1]];
+    }));
+};
+
+// The texts a page's HTML holds, translated once, before the page draws anything of its own.
+const translated = new WeakSet();
+export const translateView = (view) => {
+    anyPageShown = true;
+    const translate = window.Streamyfin?.translate;
+    if (!translate || translated.has(view)) return;
+    translated.add(view);
+
+    for (const sentence of view.querySelectorAll("[data-sf-sentence]")) translateSentence(sentence, translate);
+
+    for (const element of view.querySelectorAll("*")) {
+        for (const name of SHOWN_ATTRIBUTES) {
+            const said = element.hasAttribute(name) && translate(oneLine(element.getAttribute(name)));
+            if (said) element.setAttribute(name, said);
+        }
+        if (element.closest("[data-sf-sentence]")) continue;
+        for (const node of element.childNodes) {
+            const said = node.nodeType === Node.TEXT_NODE && node.nodeValue.trim() && translate(oneLine(node.nodeValue));
+            // The spaces around it keep it apart from what stands beside it.
+            if (said) node.nodeValue = node.nodeValue.replace(/^(\s*).*?(\s*)$/s, (all, before, after) => before + said + after);
+        }
+    }
+};
+// endregion texts
 
 // region private variables
 let schema = undefined;
@@ -411,7 +616,7 @@ export const setPage = (resource) => {
 // starts from nothing, and its save would post a document holding only that tab's part, which the
 // server stores over everything else.
 const notRead = () => {
-    Dashboard.alert("Nothing was saved: the configuration could not be read from the server. Reload the page to try again.");
+    Dashboard.alert(t("Nothing was saved: the configuration could not be read from the server. Reload the page to try again."));
     return false;
 };
 
@@ -446,15 +651,15 @@ export const same = (a, b) => {
     return text(a) === text(b);
 };
 
-const CHANGED_ELSEWHERE = "Nothing was saved: the configuration was changed and saved elsewhere since this page read it. "
-    + "The page now shows it, with your changes still in place. Save again to store them.";
-const CHANGED_BOTH = "Nothing was saved: what you changed here was also changed and saved elsewhere in the meantime. "
-    + "Your change is still on this page. Save again to put it in place of the other.";
-const YAML_CHANGED = "Nothing was saved: the configuration was changed and saved elsewhere since this text was read. "
-    + "Your text is still here. Save again to put it in place of what is stored now.";
-const UNANSWERED = "The server did not answer, so this page cannot tell whether that was saved. "
-    + "It has read the configuration again: what is still marked as changed was not stored.";
-const UNREACHABLE = "Nothing was saved, as far as this page can tell: the server cannot be reached. Your changes are still here.";
+const CHANGED_ELSEWHERE = later("Nothing was saved: the configuration was changed and saved elsewhere since this page read it. "
+    + "The page now shows it, with your changes still in place. Save again to store them.");
+const CHANGED_BOTH = later("Nothing was saved: what you changed here was also changed and saved elsewhere in the meantime. "
+    + "Your change is still on this page. Save again to put it in place of the other.");
+const YAML_CHANGED = later("Nothing was saved: the configuration was changed and saved elsewhere since this text was read. "
+    + "Your text is still here. Save again to put it in place of what is stored now.");
+const UNANSWERED = later("The server did not answer, so this page cannot tell whether that was saved. "
+    + "It has read the configuration again: what is still marked as changed was not stored.");
+const UNREACHABLE = later("Nothing was saved, as far as this page can tell: the server cannot be reached. Your changes are still here.");
 
 // Sends a document made from the configuration the page holds, and resolves to whether the server
 // stored it. `under` is the flag of the tab that saves, `both` what to say when it is up, and
@@ -464,7 +669,7 @@ const UNREACHABLE = "Nothing was saved, as far as this page can tell: the server
 // keeps what was changed on it, and the administrator's next Save is made from that.
 const save = async (document, under, both, elsewhere) => {
     if (under.taken()) {
-        Dashboard.alert(both);
+        Dashboard.alert(t(both));
         return false;
     }
 
@@ -481,9 +686,9 @@ const save = async (document, under, both, elsewhere) => {
     // Made from an older configuration, or never answered: the page no longer knows what the
     // server holds.
     const found = await readAgain(answer.older ? undefined : document, under);
-    if (found === undefined) Dashboard.alert(UNREACHABLE);
-    else if (answer.older) Dashboard.alert(under.taken() ? both : elsewhere);
-    else if (!found) Dashboard.alert(UNANSWERED);
+    if (found === undefined) Dashboard.alert(t(UNREACHABLE));
+    else if (answer.older) Dashboard.alert(t(under.taken() ? both : elsewhere));
+    else if (!found) Dashboard.alert(t(UNANSWERED));
     return found === true;
 };
 
@@ -533,8 +738,9 @@ const readAgain = (document, under) => window.ApiClient.ajax({type: 'GET', url: 
 
 // js-yaml says where it stopped as a line and a column counted from 0.
 const unreadable = (error) => error?.mark
-    ? `Nothing was saved: the Yaml cannot be read at line ${error.mark.line + 1}, column ${error.mark.column + 1} (${error.reason}).`
-    : `Nothing was saved: the Yaml cannot be read (${error?.message ?? error}).`;
+    ? t("Nothing was saved: the Yaml cannot be read at line {line}, column {column} ({reason}).",
+        { line: error.mark.line + 1, column: error.mark.column + 1, reason: error.reason })
+    : t("Nothing was saved: the Yaml cannot be read ({reason}).", { reason: error?.message ?? error });
 
 // The server says where a document it refuses goes wrong, counted in the document the page
 // wrote from the configuration, which nobody sees: even the Yaml tab's text is read and written
@@ -630,37 +836,40 @@ export const StreamyfinTabs = () => [
     {
         href: "configurationpage?name=Application",
         resource: "Application",
-        name: "Application"
+        name: t("Application")
     },
     {
         href: "configurationpage?name=Home",
         resource: "Home",
-        name: "Home"
+        name: t("Home")
     },
     {
         href: "configurationpage?name=Targeting",
         resource: "Targeting",
-        name: "Targeting"
+        name: t("Targeting")
     },
     {
         href: "configurationpage?name=Notifications",
         resource: "Notifications",
-        name: "Notifications"
+        name: t("Notifications")
     },
     {
         href: "configurationpage?name=Other",
         resource: "Other",
-        name: "Other"
+        name: t("Other")
     },
     {
         href: "configurationpage?name=Yaml",
         resource: "Yaml",
-        name: "Yaml Editor"
+        name: t("Yaml Editor")
     },
 ];
 
 // region on Shared init
 if (!window.Streamyfin?.shared) {
+    // Asked with the rest and waited for at the end. Without them the pages are in English.
+    const texts = readTexts();
+
     // import json-yaml library
     await import(window.ApiClient.getUrl("web/configurationpage?name=js-yaml.js")).then(async (jsYaml) => {
         tools.jsYaml = jsYaml;
@@ -695,9 +904,11 @@ if (!window.Streamyfin?.shared) {
             })
             .catch((error) => console.error(error));
     })
-    
+    await texts;
+
     // For developers when reviewing in console
     window.Streamyfin = {
+        ...window.Streamyfin,
         shared: {
             setOnSchemaUpdatedListener,
             setOnConfigUpdatedListener,

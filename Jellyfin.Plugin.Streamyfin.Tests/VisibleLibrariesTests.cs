@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Streamyfin.Configuration;
 using Jellyfin.Plugin.Streamyfin.Configuration.Settings;
@@ -439,6 +440,23 @@ public class VisibleLibrariesTests
     }
 
     /// <summary>
+    /// A batch goes only to who can open its show too, read back from the database when the
+    /// message goes: the show's rating is the one that comes last (#296).
+    /// </summary>
+    [Fact]
+    public void ABatchGoesOnlyToWhoCanOpenItsShowToo()
+    {
+        var show = new Seen(Alice);
+        var season = new Seen(Alice, Bob);
+        var episode = new Seen(Alice, Bob);
+
+        var canOpen = ItemAddedService.CanOpenBatch(show, season, [episode]);
+
+        Assert.True(canOpen(Account(Alice)));
+        Assert.False(canOpen(Account(Bob)));
+    }
+
+    /// <summary>
     /// A message counting a season's episodes counts the ones it can read back, and nothing
     /// else: an episode gone since it came, deleted or replaced by a new file, is neither counted
     /// nor checked against anybody, and the rest are still announced.
@@ -462,6 +480,21 @@ public class VisibleLibrariesTests
         Assert.Equal([season, episode], still.Value.Named);
         Assert.Equal([first], still.Value.Episodes);
         Assert.Null(ItemAddedService.StillThere(season, [first, second], _ => null));
+    }
+
+    /// <summary>
+    /// An episode whose metadata did not come is judged by its show's rating, which can be below
+    /// its own: the accounts with parental control are only told about the others (#362).
+    /// </summary>
+    [Fact]
+    public void AccountsWithParentalControlAreOnlyToldAboutTheEpisodesDescribed()
+    {
+        var rated = new Episode { OfficialRating = "TV-PG" };
+        var late = new Episode();
+
+        Assert.Equal([rated], ItemAddedService.Counted([rated, late], Recipients.WithParentalControl));
+        Assert.Equal([rated, late], ItemAddedService.Counted([rated, late], Recipients.WithoutParentalControl));
+        Assert.Equal([rated, late], ItemAddedService.Counted([rated, late], Recipients.Everyone));
     }
 
     private static User Account() => new("zz-test", "provider", "reset");

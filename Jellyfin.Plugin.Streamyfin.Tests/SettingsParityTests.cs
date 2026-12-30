@@ -67,8 +67,6 @@ public class SettingsParityTests
     /// </remarks>
     private static readonly Dictionary<string, string> DeclaredAheadOfTheApp = new(StringComparer.Ordinal)
     {
-        ["enablePlayerGestures"] =
-            "streamyfin/streamyfin#2440 adds the master switch over the player's gestures and reads it.",
         ["nextEpisodesDeleteAnyDownload"] = NextEpisodes,
         ["nextEpisodesDownloadCount"] = NextEpisodes,
         ["nextEpisodesNetwork"] = NextEpisodes,
@@ -77,34 +75,21 @@ public class SettingsParityTests
     private const string NextEpisodes =
         "streamyfin/streamyfin#2275 adds Next episodes to the app's Downloads settings and reads it there.";
 
-    // How the dashboard tells an administrator that a setting does nothing yet.
-    private const string NotReadYet = ". No released app reads it yet";
-
     /// <summary>
     /// Keys the plugin still declares for the copies of the app in the field, which the
-    /// app's own branch no longer reads, and why.
+    /// app's own branch no longer reads: the ones the app lists as retired, with their reasons,
+    /// in <c>AppRetiredSettings.json</c>.
     /// </summary>
     /// <remarks>
     /// The other side of <see cref="DeclaredAheadOfTheApp"/>. The jellyseerr keys are in
     /// the manifest only while the app keeps its fallback for plugins older than the
     /// seerr block, and apps older than the block read nothing else. Those are two events:
     /// the day the app drops its fallback, the plugin still owes the keys to the apps
-    /// people have installed, and the answer to the failing test is an entry here rather
-    /// than deleting them. An entry dies when the plugin stops declaring the key, or when
-    /// the app reads it again.
+    /// people have installed, and the answer to the failing test is an entry in the app's
+    /// <c>RETIRED_SETTINGS</c> rather than deleting them. An entry dies when the plugin
+    /// stops declaring the key, or when the app reads it again.
     /// </remarks>
-    private static readonly Dictionary<string, string> KeptForAppsInTheField = new(StringComparer.Ordinal)
-    {
-        ["maxAutoPlayEpisodeCount"] =
-            "The app 0.56 replaced it with stillWatchingPreset (streamyfin#2192) and reads it "
-            + "only to carry it over: migrateStillWatchingSetting turns the plugin's count "
-            + "into the first preset with at least as many episodes, and an administrator's lock on it beats an unlocked "
-            + "preset. The 0.55 apps in the field read nothing else to cap auto play.",
-        ["enableH265ForChromecast"] =
-            "The app 0.56 casts through Jellyfin's own receiver (streamyfin#2075), which runs the "
-            + "playback negotiation itself, and dropped the switch with its two Chromecast device "
-            + "profiles. The 0.55 apps in the field still build the profile from it.",
-    };
+    private static readonly HashSet<string> KeptForAppsInTheField = [.. AppDefaults.KeptForOlderApps];
 
     /// <summary>
     /// One setting the app reads, as <c>scripts/app-settings-manifest.js</c> writes it.
@@ -115,7 +100,7 @@ public class SettingsParityTests
     /// <c>seerr.serverUrl</c>. The script finds them by running the app's own
     /// <c>readIntegrationBlocks</c>. <c>Options</c> are the values the app offers for a
     /// setting it picks from a list of its own, such as <c>APP_LANGUAGES</c> for the app
-    /// language.
+    /// language. <c>Values</c> are the ones it offers for a setting it types as an enum.
     /// </remarks>
     private sealed record ManifestEntry(
         string Key,
@@ -126,7 +111,8 @@ public class SettingsParityTests
         JsonElement WireDefault,
         string? WireNote,
         IReadOnlyList<string>? WireNames = null,
-        IReadOnlyList<ManifestChoice>? Options = null);
+        IReadOnlyList<ManifestChoice>? Options = null,
+        IReadOnlyList<JsonElement>? Values = null);
 
     /// <summary>
     /// One value the app offers for a setting it picks from a list, under the label its
@@ -317,39 +303,47 @@ public class SettingsParityTests
         var unknown = Declared
             .Where(key => !known.Contains(key)
                 && !DeclaredAheadOfTheApp.ContainsKey(key)
-                && !KeptForAppsInTheField.ContainsKey(key))
+                && !KeptForAppsInTheField.Contains(key))
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         Assert.True(
             unknown.Length == 0,
             "Declared, but the app reads no such key. One the apps in the field still read "
-            + "belongs in KeptForAppsInTheField:\n  " + string.Join("\n  ", unknown));
+            + "belongs in the app's RETIRED_SETTINGS:\n  " + string.Join("\n  ", unknown));
     }
 
     /// <summary>
-    /// A setting declared ahead of the app says so on the dashboard, and only that one.
+    /// The form calls a setting unread for the keys declared ahead of the app, and only those.
     /// </summary>
     /// <remarks>
     /// Locked, it changes nothing on any device until an app reads it, and a lock that looks
-    /// like it works was the mistake of pull request #109. The sentence goes with the entry
-    /// in <see cref="DeclaredAheadOfTheApp"/>, so it leaves when the app catches up.
+    /// like it works was the mistake of pull request #109, so the pages say it.
     /// </remarks>
     [Fact]
-    public void ASettingDeclaredAheadOfTheAppSaysSo()
-    {
-        var wrong = typeof(Settings)
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(property => DeclaredAheadOfTheApp.ContainsKey(property.Name)
-                != (property.GetCustomAttribute<DisplayAttribute>()?.Description?.EndsWith(NotReadYet, StringComparison.Ordinal) ?? false))
-            .Select(property => property.Name)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+    public void OnlyASettingDeclaredAheadOfTheAppIsUnread() =>
+        Assert.Equal(
+            DeclaredAheadOfTheApp.Keys.Order(StringComparer.Ordinal),
+            SettingsForm.Describe().Where(field => field.Unread).Select(field => field.Key).Order(StringComparer.Ordinal));
 
-        Assert.True(
-            wrong.Length == 0,
-            "Declared ahead of the app without saying so, or saying so for a key the app reads:\n  "
-            + string.Join("\n  ", wrong));
+    /// <summary>
+    /// Every setting the app reads has a line in the versions file, and so has every retired one.
+    /// </summary>
+    /// <remarks>
+    /// A key without one would come out as read by no app. The three files are written by one
+    /// run of the script, so a line missing here is a file edited by hand.
+    /// </remarks>
+    [Fact]
+    public void EverySettingHasTheVersionsThatReadIt()
+    {
+        using var stream = typeof(Settings).Assembly.GetManifestResourceStream("Jellyfin.Plugin.Streamyfin.AppSettingsVersions.json")!;
+        using var versions = JsonDocument.Parse(stream);
+
+        string[] KeysOf(string list) =>
+            [.. versions.RootElement.GetProperty(list).EnumerateObject().Select(line => line.Name).Order(StringComparer.Ordinal)];
+
+        Assert.Equal(Manifest().Select(entry => entry.Key).Order(StringComparer.Ordinal), KeysOf("since"));
+        Assert.Equal(KeptForAppsInTheField.Order(StringComparer.Ordinal), KeysOf("until"));
     }
 
     /// <summary>
@@ -565,7 +559,7 @@ public class SettingsParityTests
             NotDeclared.Keys,
             KnownDisagreements.Keys,
             DeclaredAheadOfTheApp.Keys,
-            KeptForAppsInTheField.Keys);
+            KeptForAppsInTheField);
 
         Assert.True(
             stale.Length == 0,
@@ -695,18 +689,6 @@ public class SettingsParityTests
     }
 
     /// <summary>
-    /// A key kept for the apps in the field keeps their default, so Reset stays beside it. The
-    /// manifest is written from the app's develop, which no longer declares the key.
-    /// </summary>
-    [Fact]
-    public void AKeyKeptForTheAppsInTheFieldKeepsTheirDefault()
-    {
-        var without = KeptForAppsInTheField.Keys.Where(key => AppDefaults.For(key) is null).ToArray();
-
-        Assert.True(without.Length == 0, "Kept for the apps in the field, with no default to reset to:\n  " + string.Join("\n  ", without));
-    }
-
-    /// <summary>
     /// A key kept for the apps in the field declares their default, when it declares one.
     /// </summary>
     /// <remarks>
@@ -719,8 +701,7 @@ public class SettingsParityTests
     {
         var settings = PluginConfiguration.DefaultSettings();
 
-        var disagreements = KeptForAppsInTheField.Keys
-            .Where(key => AppDefaults.For(key) is not null)
+        var disagreements = KeptForAppsInTheField
             .Select(key => Disagreement(
                 new ManifestEntry(key, "kept", AppDefaults.For(key)!.Value, true, null, default, null),
                 key,
@@ -897,6 +878,78 @@ public class SettingsParityTests
             invented.Length == 0,
             "Offered from a list the manifest does not record from the app:\n  " + string.Join("\n  ", invented));
     }
+
+    /// <summary>
+    /// An enum the plugin declares has every value the app offers and no other, each written
+    /// as the app writes it.
+    /// </summary>
+    /// <remarks>
+    /// A value the app added could not be picked from the dashboard, and nothing said so (#265).
+    /// </remarks>
+    [Fact]
+    public void AnEnumOffersTheValuesTheAppOffers()
+    {
+        var drift = Manifest()
+            .Where(entry => entry.Values is not null && !NotDeclared.ContainsKey(entry.Key))
+            .SelectMany(entry => WrittenValues(entry) is { } written
+                ? ListDrift(
+                    entry.Key,
+                    entry.Values!.Select(Json).Select(value => new ManifestChoice(value, value)),
+                    written.Select(value => new SettingsChoice(value, value)))
+                : [$"{entry.Key}: the app offers {entry.Values!.Count} values, and the plugin takes any"])
+            .ToArray();
+
+        Assert.True(
+            drift.Length == 0,
+            "Offered differently from the app:\n  " + string.Join("\n  ", drift));
+    }
+
+    /// <summary>
+    /// The manifest has the app's values for every enum the plugin declares, so none goes
+    /// uncompared.
+    /// </summary>
+    /// <remarks>
+    /// Not for the qualities: the app stores each as an object, whose list the manifest
+    /// leaves out.
+    /// </remarks>
+    [Fact]
+    public void EveryEnumThePluginDeclaresIsCompared()
+    {
+        var compared = Manifest()
+            .Where(entry => entry.Values is not null)
+            .SelectMany(NamesOf)
+            .Concat(DeclaredAheadOfTheApp.Keys)
+            .Concat(KeptForAppsInTheField)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var missed = typeof(Settings)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => EnumOf(property) is { } type && type != typeof(Bitrate))
+            .Select(property => property.Name)
+            .Where(name => !compared.Contains(name))
+            .ToArray();
+
+        Assert.True(
+            missed.Length == 0,
+            "Enums the manifest has no values of the app for:\n  " + string.Join("\n  ", missed));
+    }
+
+    // The enum a setting holds, or null when it holds something else.
+    private static Type? EnumOf(PropertyInfo property)
+    {
+        var held = property.PropertyType.GetGenericArguments().FirstOrDefault() ?? property.PropertyType;
+        held = Nullable.GetUnderlyingType(held) ?? held;
+        return held.IsEnum ? held : null;
+    }
+
+    // Every value of the enum a setting is declared as, as the app receives it.
+    private static IEnumerable<string>? WrittenValues(ManifestEntry entry) =>
+        NamesOf(entry)
+            .Select(name => typeof(Settings).GetProperty(name, BindingFlags.Public | BindingFlags.Instance))
+            .Select(property => property is null ? null : EnumOf(property))
+            .FirstOrDefault(type => type is not null) is { } type
+            ? Enum.GetValues(type).Cast<object>().Select(value => JsonSerializer.Serialize(value, type, WireOptions.Value))
+            : null;
 
     /// <summary>
     /// A list that drifted says which value moved and which way, whatever the order.

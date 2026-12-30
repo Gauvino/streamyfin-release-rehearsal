@@ -276,10 +276,10 @@ Sign your users in to [Seerr](https://github.com/seerr-team/seerr) (formerly Jel
 2. Make sure Seerr uses **Jellyfin authentication**.
 3. The app signs users in when they open Seerr.
 
-Optionally set the **Seerr API key** (Seerr → Settings → General) to let Streamyfin sign users in without a password, which also covers Quick Connect and OIDC accounts.
+Optionally set the **Seerr API key** (Seerr → Settings → General) to let Streamyfin sign Jellyfin administrators in without a password, which also covers those who use Quick Connect or OIDC.
 
 > [!WARNING]
-> Every signed-in Jellyfin user can read this key, and it grants full admin access to the Seerr API. Only set it on a server where you trust every user. It needs a Seerr version with the `/user/jellyfin/{id}` route and a Streamyfin version with API key sign in.
+> This key grants full admin access to the Seerr API, so the plugin only gives it to Jellyfin administrators: everyone else signs in to Seerr with their password. Before 0.70 every signed-in user received it: if you had set one then, generate a new one in Seerr and save it here. It needs a Seerr version with the `/user/jellyfin/{id}` route and a Streamyfin version with API key sign in.
 
 ### Streamystats
 
@@ -297,7 +297,15 @@ The [notifications guide](NOTIFICATIONS.md) has the details, the endpoint and it
 
 ## Translations
 
-The notifications' sentences live in `Jellyfin.Plugin.Streamyfin/Resources/Strings.resx`, with a comment saying what each placeholder stands for. Change that file only: the translations are made on [Crowdin](https://translate.streamyfin.app), in the `jellyfin-plugin-streamyfin` folder of the app's Streamyfin project, and come back as a pull request that writes the other `Strings.*.resx` files. A sentence not translated yet is sent in English.
+The notifications and the admin pages are translated on [Crowdin](https://translate.streamyfin.app), in the `jellyfin-plugin-streamyfin` folder of the app's Streamyfin project. The pages follow the language of the Jellyfin dashboard. What is not translated yet is shown, or sent, in English.
+
+Only the English files in `Jellyfin.Plugin.Streamyfin/Resources` change here. Crowdin writes the others, which come back as a pull request:
+
+- `Strings.resx` is what the notifications say, with a comment saying what each placeholder stands for. Edit it by hand.
+- `Pages.resx` is what the admin pages say. Write the text in English in the page, through `t("…")` in a script, then run `bun scripts/page-texts.js --write`.
+- `Settings.resx` is what the server describes to the pages: the settings, their help and choices, the events. Change it in the C# attributes, then run `STREAMYFIN_WRITE_TEXTS=1 dotnet test --filter PageTextsTests`.
+
+A test fails when one of the last two is out of step with the code.
 
 ## Development
 
@@ -308,7 +316,12 @@ dotnet build Jellyfin.Plugin.Streamyfin                        # Jellyfin 12, .N
 dotnet build Jellyfin.Plugin.Streamyfin -p:JellyfinTarget=jf11  # Jellyfin 10.11, .NET 9
 make test JELLYFIN_TARGET=jf12                                  # the .NET tests
 bun test                                                        # the dashboard pages' tests
+node scripts/trial short --image jellyfin/jellyfin:12 --target jf12 --plugin <unpacked build> --logs /tmp/trial-logs   # a real server, every route
 ```
+
+The last one needs Docker. Every pull request runs it on each Jellyfin the plugin supports: every route is called as every kind of account, and the answers are compared to the table in `scripts/trial/routes.json`. A new route needs a row there first, with the status you expect for each account: a unit test fails without one. When a route answers somebody differently, the trial prints the row as the server gave it. If that is what you meant, paste it in the table, in the same pull request.
+
+A release and an unstable build try the zips they are about to publish the same way, updates from older versions included, and publish nothing when one fails.
 
 Pull requests go to `develop`, with a [Conventional Commits](https://www.conventionalcommits.org) title. Every pull request is built for both targets, and its comment links the zips to try.
 

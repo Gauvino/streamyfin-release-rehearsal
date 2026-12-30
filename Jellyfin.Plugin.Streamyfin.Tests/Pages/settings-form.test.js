@@ -1238,10 +1238,22 @@ describe("overrides mode", () => {
         expect(form.overridden()).toEqual(["forwardSkipTime"]);
     });
 
+    // Apart, a long key sent the title to a second line and left the box alone above it.
+    test("keeps a toggle's box with its title", () => {
+        const { mount } = mountLevel({ enableDoubleTapToSeek: { value: true, locked: false } });
+        const lead = row(mount, "enableDoubleTapToSeek").querySelector(".sf-head > .sf-lead");
+        expect([...lead.children].map((c) => c.className.split(" ")[0])).toEqual([lead.firstElementChild.className.split(" ")[0], "sf-name"]);
+        expect(lead.firstElementChild.dataset.control).toBe("Toggle");
+    });
+
     test("offers suggested and locked, never free, and a way to stop overriding", () => {
         const { mount, form } = mountLevel({ forwardSkipTime: { value: 45, locked: true } });
         const states = [...row(mount, "forwardSkipTime").querySelectorAll(".sf-state button")].map((b) => b.dataset.state);
         expect(states).toEqual(["suggested", "locked"]);
+
+        // On a narrow page the two go to a second line together, never the button alone.
+        expect(row(mount, "forwardSkipTime").querySelector(".sf-drop").parentElement).toBe(row(mount, "forwardSkipTime").querySelector(".sf-state").parentElement);
+        expect(row(mount, "forwardSkipTime").querySelector(".sf-ends > .sf-state")).not.toBeNull();
 
         row(mount, "forwardSkipTime").querySelector(".sf-drop").click();
 
@@ -1804,6 +1816,28 @@ describe("applyTheme", () => {
 
         expect(element.dataset.sfTheme).toBe("light");
         expect(told).toEqual(["light"]);
+    });
+
+    // Jellyfin 10.11 leaves a dark .preload on <html> under every theme (#398).
+    test.each([
+        ["the container's, whatever <html> says", "rgb(242, 242, 242)", "rgb(16, 16, 16)", "light"],
+        ["the container's, on a light <html> too", "rgb(3, 51, 97)", "rgb(242, 242, 242)", "dark"],
+        ["<html>'s while the container is transparent", "rgba(0, 0, 0, 0)", "rgb(242, 242, 242)", "light"],
+        ["<html>'s without a container", null, "rgb(242, 242, 242)", "light"],
+    ])("reads the background that is painted: %s", (_, container, root, theme) => {
+        const element = { dataset: {} };
+        const painted = document.createElement("div");
+        painted.className = "backgroundContainer";
+        if (container) document.body.append(painted);
+        const saved = globalThis.getComputedStyle;
+        globalThis.getComputedStyle = (of) => ({ backgroundColor: of === painted ? container : root });
+        try {
+            applyTheme(element, undefined, 0, undefined)();
+        } finally {
+            globalThis.getComputedStyle = saved;
+            painted.remove();
+        }
+        expect(element.dataset.sfTheme).toBe(theme);
     });
 
     test("does nothing without an element", () => {

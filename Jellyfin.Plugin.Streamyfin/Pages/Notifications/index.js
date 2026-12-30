@@ -9,6 +9,10 @@
 // The dashboard keeps the views it has already shown, so more than one page can carry an
 // element with the same id. Everything here is looked up inside this view.
 
+// In the dashboard's language once shared.js has read the texts, in English until then.
+const t = (text, values = {}) => (window.Streamyfin?.translate?.(text) ?? text)
+    .replace(/\{(\w+)\}/g, (left, name) => values[name] ?? left);
+
 const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -52,7 +56,7 @@ export const control = (field) => {
             if (field.minimum !== null && field.minimum !== undefined) number.min = String(field.minimum);
             if (field.maximum !== null && field.maximum !== undefined) number.max = String(field.maximum);
             // Left empty, the field is what the server does by itself, so it says what that is.
-            if (field.serverDefault !== null && field.serverDefault !== undefined) number.placeholder = `${field.serverDefault} by default`;
+            if (field.serverDefault !== null && field.serverDefault !== undefined) number.placeholder = t("{value} by default", { value: field.serverDefault });
             return number;
         }
         case "Text": {
@@ -66,7 +70,7 @@ export const control = (field) => {
             if (field.options?.length) return el("div", "sf-checks");
             const list = el("textarea", "sf-list");
             list.rows = 3;
-            list.placeholder = "One per line";
+            list.placeholder = t("One per line");
             return list;
         }
         default:
@@ -93,14 +97,14 @@ const wordingCard = async (sentences, { read, store }) => {
     const rows = el("div", "sf-wordings");
     const adder = el("div", "sf-adder");
     const picker = el("select", "sf-select");
-    const addButton = el("button", "sf-btn", "Write it differently");
+    const addButton = el("button", "sf-btn", t("Write it differently"));
 
-    header.appendChild(el("h2", null, "Wording"));
+    header.appendChild(el("h2", null, t("Wording")));
     header.appendChild(count);
     card.append(header, body);
 
     body.appendChild(el("p", "sf-desc",
-        "Say any of these differently, in one language or in all of them. Keep the placeholders the sentence has: this plugin waits and groups its events, so there is nothing else to fill them with."));
+        t("Say any of these differently, in one language or in all of them. Keep the placeholders the sentence has: this plugin waits and groups its events, so there is nothing else to fill them with.")));
     body.append(rows, adder);
 
     addButton.type = "button";
@@ -115,10 +119,22 @@ const wordingCard = async (sentences, { read, store }) => {
 
     const edited = () => store(editor.toConfig(list));
 
-    const draw = () => {
+    // What typing can change: the count, and what is wrong with each row. The rows stay as they are,
+    // since drawing one again takes the cursor out of the field being typed into.
+    const check = () => {
         const found = editor.problems(list, sentences);
-        rows.textContent = "";
         count.textContent = editor.summarise(list);
+
+        rows.querySelectorAll(".sf-wording").forEach((row, at) => {
+            const problem = found.get(at);
+            row.classList.toggle("is-invalid", problem !== undefined);
+            row.querySelector(".sf-problem")?.remove();
+            if (problem) row.appendChild(el("p", "sf-desc sf-problem", problem));
+        });
+    };
+
+    const draw = () => {
+        rows.textContent = "";
 
         list.forEach((one, at) => {
             const sentence = editor.sentenceOf(sentences, one.key);
@@ -127,29 +143,29 @@ const wordingCard = async (sentences, { read, store }) => {
             const name = el("span", "sf-name", sentence?.key ?? one.key);
             const locale = el("input", "sf-text sf-wording-locale");
             const text = el("input", "sf-text sf-wording-text");
-            const drop = el("button", "sf-danger sf-wording-drop", "Remove");
+            const drop = el("button", "sf-danger sf-wording-drop", t("Remove"));
 
             // Kept with the keys hidden: the card asks to keep the placeholders.
-            name.appendChild(el("i", "sf-key sf-keep", `${sentence?.placeholders ?? 0} placeholder(s)`));
+            name.appendChild(el("i", "sf-key sf-keep", t("{count} placeholder(s)", { count: sentence?.placeholders ?? 0 })));
             head.appendChild(name);
 
             locale.type = "text";
             locale.value = one.locale ?? "";
-            locale.placeholder = "every language";
-            locale.setAttribute("aria-label", `Language for ${one.key}`);
+            locale.placeholder = t("every language");
+            locale.setAttribute("aria-label", t("Language for {sentence}", { sentence: one.key }));
             locale.addEventListener("input", () => {
                 list = editor.change(list, at, { locale: locale.value });
                 edited();
-                count.textContent = editor.summarise(list);
+                check();
             });
 
             text.type = "text";
             text.value = one.text ?? "";
-            text.setAttribute("aria-label", `Wording for ${one.key}`);
+            text.setAttribute("aria-label", t("Wording for {sentence}", { sentence: one.key }));
             text.addEventListener("input", () => {
                 list = editor.change(list, at, { text: text.value });
                 edited();
-                draw();
+                check();
             });
 
             drop.type = "button";
@@ -162,22 +178,18 @@ const wordingCard = async (sentences, { read, store }) => {
             head.append(locale, text, drop);
             row.appendChild(head);
 
-            if (sentence?.describes) row.appendChild(el("p", "sf-desc", sentence.describes));
+            if (sentence?.describes) row.appendChild(el("p", "sf-desc", t(sentence.describes)));
             // The sentence being rewritten, not help about it, so it stays with the help off.
-            if (sentence) row.appendChild(el("p", "sf-desc sf-keep", `Today: ${sentence.text}`));
-
-            const problem = found.get(at);
-            if (problem) {
-                row.classList.add("is-invalid");
-                row.appendChild(el("p", "sf-desc sf-problem", problem));
-            }
+            if (sentence) row.appendChild(el("p", "sf-desc sf-keep", t("Today: {sentence}", { sentence: sentence.text })));
 
             rows.appendChild(row);
         });
 
         if (list.length === 0) {
-            rows.appendChild(el("p", "sf-desc sf-empty", "Nothing here: every notification is written the way the plugin writes it."));
+            rows.appendChild(el("p", "sf-desc sf-empty", t("Nothing here: every notification is written the way the plugin writes it.")));
         }
+
+        check();
     };
 
     addButton.addEventListener("click", () => {
@@ -270,7 +282,9 @@ export default function (view, params) {
 
     view.addEventListener("viewshow", () => {
         import(window.ApiClient.getUrl("web/configurationpage?name=shared.js")).then(async (shared) => {
+            await shared.followLanguage?.();
             shared.setPage("Notifications");
+            shared.translateView?.(view);
 
             if (drawn) {
                 shared.paintDisplaySwitches(view, applyDisplay);
@@ -322,7 +336,7 @@ export default function (view, params) {
                 if (edits.size === 0) under.taken();
 
                 dot.hidden = edits.size === 0;
-                summary.textContent = ["Nothing to save", "1 change to save"][edits.size] ?? `${edits.size} changes to save`;
+                summary.textContent = [t("Nothing to save"), t("1 change to save")][edits.size] ?? t("{count} changes to save", { count: edits.size });
                 saveBtn.disabled = edits.size === 0 || sending !== null;
             };
             const change = (key, value) => {
@@ -340,7 +354,7 @@ export default function (view, params) {
 
             let fields;
             try {
-                fields = await shared.readKept("streamyfin/v1/notifications/form");
+                fields = (await shared.readKept("streamyfin/v1/notifications/form")).map(renderer.inWords);
             } catch (error) {
                 console.error(error);
                 status.textContent = renderer.askingFailed(error);
@@ -360,7 +374,7 @@ export default function (view, params) {
                     category = field.category;
                     card = el("section", "sf-card");
                     const header = el("header");
-                    header.appendChild(el("h2", null, category));
+                    header.appendChild(el("h2", null, t(category)));
                     card.append(header, el("div", "sf-body"));
                     grid.appendChild(card);
                 }
@@ -374,10 +388,12 @@ export default function (view, params) {
                 row.dataset.key = field.key;
 
                 const head = el("div", "sf-head");
-                if (field.control === "Toggle") head.appendChild(node);
+                const lead = el("div", "sf-lead");
+                if (field.control === "Toggle") lead.appendChild(node);
                 const name = el("span", "sf-name", field.title ?? field.key);
                 name.appendChild(el("i", "sf-key", field.key));
-                head.appendChild(name);
+                lead.appendChild(name);
+                head.appendChild(lead);
                 if (field.control === "Number" || field.control === "Text") head.appendChild(node);
                 row.appendChild(head);
 

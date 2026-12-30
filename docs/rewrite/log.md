@@ -8,6 +8,275 @@ three months can catch up without reading a pull request thread.
 Append an entry whenever something lands or a decision is taken. A decision that
 lives only in a comment thread is a decision nobody will find.
 
+## 2026-12-29, the server's own events follow the Targeting tab
+
+#408, found while the documentation of 0.71 was written. A failed sign-in, a failed task and a changed plugin only
+looked at the server's own switch: off for everybody, they reached nobody, also when a group or a user was set to get
+them on the Targeting tab. They now ask the groups and the users, as the other events do. A refused sign-in looks at its
+wait first, so a machine trying passwords does not make the server read the targeting at every one.
+
+Played on the shared 10.11 and 12 servers with a stand-in for Expo, `develop` then the branch, one account set from the
+page itself: nobody told of the five events with the first, the account and the group's member told of all five with the
+second.
+
+## 2026-12-29, a wording can be typed again
+
+#407, found while the documentation of 0.71 was tried. On the Notifications tab, every letter typed in the Wording card
+drew the card again, field included, so only the first one went in. Typing now updates the count and what is wrong with
+each row, and leaves the rows alone. A second row for a sentence stops being called a duplicate once another language is
+typed.
+
+## 2026-12-29, a held message survives a failed read, and a new show stays new after a restart
+
+#402, for #395. A new item message waits for its title's metadata. One failed read of the library lost it: it is now
+tried again four times over about four minutes, then given up with an error in the log. And after a restart, a show
+nobody had described yet passed for an old one, so accounts with parental control were told of it before its rating was
+known. For two hours after a start, such a show counts as new. The date Jellyfin added a title does not tell: by default
+it is the creation date of the show's folder.
+
+Played on the shared 10.11 and 12 servers with a stand-in for Expo, `develop` then the branch: an account limited to TV-PG
+was told of a show that turned out TV-MA with the first, and never with the second.
+
+## 2026-12-29, four texts, in 32 languages
+
+#406, from Crowdin: the button of #403 and the three texts #405 reworded.
+
+## 2026-12-29, who receives the keys, and what Jellyfin's backup carries
+
+#405, texts only, found while the documentation of 0.71 was written. The help of the Seerr key still warned that every
+signed-in user can read it, and the one of the OpenSubtitles key still said it was for every user: since 0.70 both reach
+administrators alone. The Backup card said Jellyfin's own backup leaves out the groups and the settings aimed at one
+user. It copies a fixed list of folders, and nothing of the plugin is on it, the configuration included.
+
+## 2026-12-29, the button that clears one user's settings says so
+
+#403. On the Targeting tab, with one user selected, the button read "Delete this group". It cleared that user's settings,
+as its confirmation said, and touched no group.
+
+## 2026-12-29, the light theme on Jellyfin 10.11
+
+#401, for #398. On 10.11 the pages stayed dark under the dashboard's light theme, with titles nobody could read. They
+now follow it, as they already did on Jellyfin 12.
+
+## 2026-12-29, the descriptions without a version, in 32 languages
+
+#399, from Crowdin: the texts #396 added to the pages and the descriptions it reworded, 29 in each language. The app
+0.56.0 came out the same morning, so the notes of 0.70.0.0 and 0.71.0.0 no longer tell anyone to wait for it, on GitHub
+and here.
+
+## 2026-12-29, the pages say which app reads a setting, and on how many devices
+
+#394 and #396, for #271. An administrator could lock a setting that no device of theirs reads, and nothing said so. The
+version typed by hand in a description was there for about half of the settings that needed one. It now comes from the
+app's tags, in `AppSettingsVersions.json`, which App parity keeps up to date and which will go red after an app release
+until it is written again. How many devices run such a version comes from Jellyfin's own device list, through
+`GET v1/devices/versions`: counts by account, and no device named. The rules and the limits are in
+[app-versions.md](app-versions.md). "For the app before 0.56" and "No released app reads it yet" are gone from the
+descriptions, and a test refuses a version of the app in any text, in any language.
+
+## 2026-12-29, the library in the tab bar, in 32 languages
+
+#392, from Crowdin: the title and the help of the setting #391 added.
+
+## 2026-12-28, a library of its own in the phone's tab bar
+
+#391, by Fredrik. streamyfin/streamyfin#2890 gives one library a tab on phones, and streamyfin/streamyfin#2920 lets the
+plugin choose it: `tabBarLibrary` can be suggested or locked, for everyone, a group or one person. Both are in the app's
+develop, for 0.56. The plugin sends the library's id alone and the app finds its name and type. "None" stores nothing;
+locked, it keeps the tab from everyone it applies to, and a group or a person can still be given a library. An id
+Jellyfin 12 changed is followed, as for the hidden libraries. Neither pull request was tried on a phone.
+
+## 2026-12-26, six translations corrected
+
+#389, from Crowdin. "Follow the device" said "default" in Czech, Polish, Greek and Hebrew, the pause until a time was
+wrong in Italian, and a heading was a verb in Spanish. An export asked for less than half an hour after the last one can
+be the same file again: Crowdin serves the build it has.
+
+## 2026-12-26, Renovate follows the organisation's base
+
+#388. `renovate.json` extends the base shared by the Streamyfin repositories. `Newtonsoft.Json` and
+`SQLitePCLRaw.bundle_e_sqlite3` join the packages Renovate leaves alone: the zip does not ship them, the server does.
+
+## 2026-12-26, the title check is the organisation's
+
+#387. `lint_pr.yml` calls the shared title check of streamyfin/.github instead of its own copy. The workflow keeps its
+name, which `housekeeping.yml` follows; the check is now "PR title / Conventional Commits".
+
+## 2026-12-26, the admin pages in the dashboard's language
+
+#382, on Crowdin's own pull request. The pages stay written in English; each text is looked up by its English in what
+the new administrator route `v1/texts` gives for the dashboard's language. Jellyfin gives a plugin's page no way to its
+own translations, which is why there is a route. The English goes to Crowdin in two more files. `Pages.resx` is written
+by `scripts/page-texts.js`, which reads the scripts with TypeScript's parser and the HTML with the very function that
+translates it. `Settings.resx` is written by `PageTextsTests` from what the server describes. A translation that lost
+a `{placeholder}`, a link or a word in bold is left out, and the page shows the English. One whose English was reworded
+keeps its old wording until Crowdin's next sync, as the notifications do.
+
+The dashboard changes its language without a reload, and the Home and Notifications tabs keep what they drew. Drawing
+them again would lose what was typed or mix two languages, so a tab shown after a change reloads the dashboard.
+
+Found with a build whose French was every English text between two marks, on Jellyfin 12.4 and 10.11: whatever a page
+showed without the marks had been forgotten. Left in English on purpose: the server's own refusals, and Jellyfin's
+values (`DateCreated`, `Movie`), which the pages show as they are in English too.
+
+## 2026-12-26, the trial asks GitHub again
+
+#386. "keeps its data through an update" failed twice on develop, after #383 and #381, because GitHub answered 503 to
+the catalogue. A 5xx is now asked again after 5, 10 and 20 seconds; anything else is taken the first time.
+
+## 2026-12-26, the player gestures switch is read from the app
+
+#385. streamyfin/streamyfin#2440 landed, so `enablePlayerGestures` is in the manifest and no longer declared ahead of
+the app. The dashboard says the app 0.56 and later read it, and can put its default back. A lock set before the update
+is kept.
+
+## 2026-12-26, the catalog shows the shared Streamyfin image
+
+#373. `logo.png` is the image of the new Streamyfin identity. Both manifests read it from `main`, so Jellyfin's
+catalog shows it once develop reaches `main`.
+
+## 2026-12-25, the app replaced its settings screens
+
+#381. streamyfin/streamyfin#2804 deleted `settings.tv.tsx`, one of the screens the generator read to see that a list is
+still offered. With the app's manifest in the checkout it now reads only the list, which still has to agree with the
+manifest. A screen that held its own list can go with it: the manifest's list is taken, and the run says it was not
+compared. A folder that cannot be opened stops the run, rather than pass for a deleted screen. App parity was run by
+hand right after, on the app's develop with every new settings page in: nothing moved.
+
+## 2026-12-25, two more things read from the app's settings manifest
+
+#383, for #265 and #304. streamyfin/streamyfin#2742 landed: the app commits one file that describes every setting, and
+the plugin takes two more things from it. `AppSettingsManifest.json` now holds the values the app offers for each
+setting it types as an enum, and a test compares the plugin's enum with them. The settings only older apps read were
+listed by hand in two places. The app lists the ones it retired with the default those apps use, and the generator
+writes them to `AppRetiredSettings.json`. The app's latest release tag is not read, as #304 suggested, since the app
+keeps that list itself. The settings form answers the same bytes as before on Jellyfin 12.4 and 10.11.
+
+## 2026-12-24, the app fills two rows from their library
+
+#372. streamyfin/streamyfin#2726 landed: from 0.56, the app fills a Next up or a Recently added section from the
+library picked on it. The Home tab said the app does not narrow these rows, it now says it does and since which
+version, and the empty choice is "Every library" for every kind of section. What the plugin stores and serves is the
+same.
+
+## 2026-12-23, the app reads never transcode at Max
+
+#378. streamyfin/streamyfin#2744 landed, so `neverTranscodeAtMax` is in the manifest and no longer declared ahead of the
+app. The dashboard says the app 0.56 and later read it, and can put its default back. A lock set before the update is
+served the same after it, on 12.4.0 and 10.11.11.
+
+## 2026-12-23, the plugin's pages fit a phone
+
+#376. At 360 px, 64 of the 94 settings of the Application tab had a word of their title under Free, Suggested or
+Locked, and 50 of 93 on the Targeting tab. The buttons go to a second line when the title's longest word does not fit
+beside them. So does the save bar, whose Save changes ended past the screen with a value to fix, and the endpoint's
+address breaks, so Targeting and Notifications no longer scroll sideways. Measured on every row at six widths, on
+12.4.0 and 10.11.11.
+
+## 2026-12-23, never transcode at Max is declared ahead of the app
+
+#375, for streamyfin/streamyfin#2744. `neverTranscodeAtMax` plays the original file at Max and never asks for a
+transcode. It ships no default and says that no released app reads it yet, like the player gestures switch. Locked, a
+user's app is served it on 12.4.0 and 10.11.11. Not seen on a device: the app applying it.
+
+## 2026-12-23, the Yaml tab offers the libraries and collections for a parentId
+
+#374. The tab has asked for both since #72, and never showed one: the dashboard's `ajax` gives the raw response unless
+the request asks for JSON, so no `Items` was found in it and only `null` was offered. Each line now shows a name and what
+it is, and a collection says it is for an items section, the only kind both versions of Jellyfin fill from one. A pick
+now replaces the whole value, which is found by reading the line key by key: it was written against the colon, after a
+name holding one of its own, or in front of the end of the id already there. Tried in the real editor on Jellyfin 12.4
+and 10.11, and against js-yaml with the cursor at 480,012 places.
+
+## 2026-12-23, every pull request runs on a real Jellyfin
+
+#371, part of #249. CI checked that a build finds in each Jellyfin what it calls, and never started a server. Each of the
+five jobs now starts one with the build in it and calls every route as nobody, a user, a user who sees two libraries out
+of four, a disabled account, an administrator and an API key. The status codes, not the bodies, are compared to
+`scripts/trial/routes.json`, and a warning or an error of the plugin in the log fails the job, unless
+`scripts/trial/known-log-entries.json` lists it. A push to `develop` also updates a server from the latest release, from
+0.68.1.0 and from Jellyfin 10.11 to 12, and what was written before has to be served the same. 160 servers started
+without one false failure, and five faults put in on purpose were all caught. Stopping a release on it comes in a second
+pull request, once it has been green for seven days.
+
+## 2026-12-22, new episodes wait for their own ratings
+
+#369, for #362. An episode can be rated above its show, Stargate SG-1 is TV-PG and most of its episodes TV-14, and
+Jellyfin judges it by its show's rating until its own came. A scan adds every episode at once and describes them one
+after the other, so an import of more than a minute told an account limited to PG-13 about all ten seasons, six of
+which it may not open. The message for the accounts with parental control now waits for each episode it counts, as
+long as for a new title, then leaves out the ones still without metadata. With that wait set to 0 it waits for none
+and counts them all. Seen on 12.4.0 and 10.11.11, with a large import and with the metadata providers cut off.
+
+## 2026-12-22, a file that is not a backup is refused
+
+#367, found by the server trial of #249. Any JSON file without groups or users, `{}` included, was restored as an empty
+backup, which removed every group and every user's settings: both lists were empty by default, so the check for a
+missing one never fired. Both are required now. Every backup since #162 has them.
+
+## 2026-12-22, an awaited title waits for its rating
+
+#368, for #361. "Now on the server" went out as soon as Jellyfin had the title's id, which a folder name gives before
+the rating, so an account with parental control heard of a title it may not open, and one that blocks unrated items
+could miss one it may. These accounts are now told once the metadata came, and their request stays open until then,
+without an end: they asked for the title by name. The scheduled task looks at every copy of the title, so a copy in a
+library closed to them does not hide the one they may open. Seen on 12.4.0 and 10.11.11, with the metadata providers
+cut off and a restart in between.
+
+## 2026-12-22, a number field shows its default whole
+
+#365. On the Notifications tab, "600 by default" was cut in an empty number field, most of it on a phone: the browser
+keeps room for the up and down arrows, and on a narrow page the field gave way to the setting's name. An empty field
+has no arrows until a value is typed, and a number field keeps its width. Seen on 12.4.0 and 10.11.11, at 1440 and
+360 px.
+
+## 2026-12-22, a new title is announced with its metadata, and only to who may open it
+
+#364, for #296, in place of #299. A new item message went a minute after its title arrived, with
+what Jellyfin had: when Jellyfin was late, many titles at once or a provider out of reach, it
+carried the folder's name, no poster, and reached an account limited by rating before the rating
+was known. The message of a title added in the last two hours now waits for its metadata, a
+minute more at most unless set otherwise ("Wait for the title's metadata"), and goes as soon as
+they come. An account with parental control is told once they came, within "Wait for the title's
+id or rating", and not at all when they do not. With that one set to 0, it is told with everybody
+else. A title counts as described when its refresh is stamped or it has a
+rating, read from the database: the reason Jellyfin gives for an update is also set when no
+provider answered. `IdentifiedTitles` and the copies it kept are gone.
+
+Left as it is: in an import longer than that wait, an account with parental control is not told
+about the last titles, and a title without a rating that a provider failed on is a minute late
+for everyone and never reaches those accounts.
+
+## 2026-12-22, GitHub signs the zips
+
+#356, for #291. A job of its own has GitHub attest both zips of a release and of an unstable build, and the
+publishing job checks that signature before the tag, the commit on main and the release. `actions/attest` rather
+than the `cosign` and Trivy the issue planned: one action instead of two, and Trivy's own had been taken over in
+March. No SBOM: the zip has four libraries, all named in the project file.
+
+The first signed build is the unstable 0.71.0.7, made from main at 80dcedb. Both zips, downloaded from its release,
+pass `gh attestation verify`, and are refused with one byte added, or when `release.yml` is asked for as the workflow
+that signed them. The stable zips up to 0.71.0.0 have no signature.
+
+## 2026-12-22, the app's settings can be read from its own manifest
+
+#331, the plugin's half of streamyfin/streamyfin#2742. `scripts/app-settings-manifest.js` reads the manifest the app
+will carry and checks it against the TypeScript, and stops where the two disagree. Once `settings.ts` no longer holds
+the settings, it reads the manifest alone and says so as a warning on the run. Until #2742 lands in the app, it reads
+the TypeScript as before, and `AppSettingsManifest.json` came out the same.
+
+## 2026-12-22, an account keeps its fifty most recent devices
+
+#357, the last point of #242. A device past fifty takes the place of the one registered longest ago, at a
+registration and at a start. A device stamped in the future goes first, and the one being registered always stays.
+On 10.11.11 and 12.4, 55 devices became the 50 most recent, and no other account lost any.
+
+## 2026-12-22, what SignPath asks for is on the page
+
+#360, for #359. The README says what the plugin sends and to whom, how to uninstall it, and who approves the
+signature of a release. SignPath reads the page of main, so main was moved to develop without a release. The form
+is with the owner of the organisation. No release carries that signature yet.
+
 ## 2026-12-22, 0.71.0.0 released
 
 develop's head, 5f74783, went to main as a fast-forward, so main's tree was develop's. Create release

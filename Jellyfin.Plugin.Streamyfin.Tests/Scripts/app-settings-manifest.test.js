@@ -5,12 +5,14 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 
+const { execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const {
-    buildManifest, Disagreement, readApp, readSettings, readWireNames, report, serialize, Unreadable,
+    buildManifest, Disagreement, readApp, readRetired, readSettings, readVersions, readWireNames, report, serialize,
+    Unreadable,
 } = require("../../scripts/app-settings-manifest");
 
 const made = [];
@@ -526,9 +528,9 @@ describe("the app's manifest", () => {
         schema,
         sections: [{ id: "video-audio", title: "Video and audio", pages: ["playback"] }],
         pages: [{ id: "playback", section: "video-audio", title: "Playback", groups: [] }],
-        settings: entries.map((entry) => ({
+        settings: entries.map(({ values, ...entry }) => ({
             ...entry,
-            value: { kind: "text", name: null, members: null },
+            value: values ? { kind: "enum", name: null, members: values } : { kind: "text", name: null, members: null },
             declared: true,
             notDeclaredReason: null,
             secret: false,
@@ -592,6 +594,19 @@ describe("the app's manifest", () => {
         expect(buildManifest(root).find((entry) => entry.key === "rewindSkipTime")).toMatchObject({ default: 10, hasDefault: true });
     });
 
+    // The TypeScript does not say what a screen leaves out of an enum, so there is nothing to replace them with.
+    test("without one, the values of the enums stay as they were", () => {
+        const root = checkout(typescript());
+        const before = readApp(root).entries.map((entry) => (entry.key === "rewindSkipTime" ? { ...entry, default: 5, values: [5, 10] } : entry));
+        const gone = { ...before[0], key: "aGoneSetting", values: ["a"] };
+
+        const { entries } = readApp(root, { before: [gone, ...before] });
+
+        expect(entries.find((entry) => entry.key === "rewindSkipTime")).toMatchObject({ default: 10, values: [5, 10] });
+        expect(entries.filter((entry) => "values" in entry)).toHaveLength(1);
+        expect(entries.map((entry) => entry.key)).not.toContain("aGoneSetting");
+    });
+
     test("is taken once the TypeScript agrees with it", () => {
         const entries = readFrom(typescript());
         const root = checkout(typescript(), { [APP_MANIFEST]: appManifest(entries) });
@@ -620,6 +635,88 @@ describe("the app's manifest", () => {
         const root = checkout(typescript(), { [APP_MANIFEST]: appManifest(entries) });
 
         expect(() => buildManifest(root)).toThrow(/autoLoginSeerr\.wireNames: \["seerr\.autoLogin"\] in the manifest, \["autoLoginJellyseerr","seerr\.autoLogin"\] in the TypeScript/);
+    });
+
+    // The app replaces its settings screens by ones drawn from its manifest. With the manifest
+    // there, a screen that goes says nothing about the list, which is still compared.
+    describe("and the screens that offer a list", () => {
+        const LANGUAGES = '[{ label: "English", value: "en" }, { label: "Deutsch", value: "de" }]';
+        const screens = {
+            "components/settings/AppLanguageSelector.tsx":
+                'import { APP_LANGUAGES } from "@/i18n";\nupdateSettings({ preferedLanguage: APP_LANGUAGES[0].value });\n',
+            "app/(auth)/(tabs)/(more)/settings.tv.tsx":
+                'import { APP_LANGUAGES } from "@/i18n";\nupdateSettings({ preferedLanguage: APP_LANGUAGES[1].value });\n',
+        };
+        const source = settings(`  preferedLanguage?: string;\n${SEERR}`, "  preferedLanguage: undefined,\n  autoLoginSeerr: true,");
+        const list = { "i18n.ts": `export const APP_LANGUAGES = ${LANGUAGES};\n` };
+        const gone = Object.fromEntries(Object.keys(screens).map((screen) => [screen, null]));
+        const entries = () => buildManifest(checkout(source, { ...list, ...screens }));
+
+        test("a screen that is gone does not stop the run", () => {
+            const committed = { [APP_MANIFEST]: appManifest(entries()) };
+
+            for (const screen of Object.keys(screens)) {
+                expect(readApp(checkout(source, { ...list, ...screens, [screen]: null, ...committed })))
+                    .toMatchObject({ from: "manifest", checked: true });
+            }
+            expect(buildManifest(checkout(source, { ...list, ...committed }))).toEqual(entries());
+        });
+
+        test("without the manifest, it still does", () => {
+            for (const screen of Object.keys(screens)) {
+                expect(() => buildManifest(checkout(source, { ...list, ...screens, [screen]: null })))
+                    .toThrow(/which CHOICES says offers APP_LANGUAGES for preferedLanguage, is not in the checkout/);
+            }
+        });
+
+        // This screen holds its own list, so both go together.
+        const RECEIVER = "components/settings/CastReceiverSettings.tsx";
+        const channel = settings(`  castReceiverChannel?: string;\n${SEERR}`, "  castReceiverChannel: undefined,\n  autoLoginSeerr: true,");
+        const screen = (body) => ({ [RECEIVER]: `${body}\nupdateSettings({ castReceiverChannel: "beta" });\n` });
+        const en = { "translations/en.json": JSON.stringify({ cast: { stable: "Stable", beta: "Beta" } }) };
+        const receiver = screen('const CHANNEL_LABEL_KEYS = { stable: "cast.stable", beta: "cast.beta" };');
+
+        test("a screen that is gone with its own list leaves the manifest's word for it", () => {
+            const before = buildManifest(checkout(channel, { ...en, ...receiver }));
+            const committed = { ...en, [APP_MANIFEST]: appManifest(before) };
+
+            expect(before.find((entry) => entry.key === "castReceiverChannel").options).toHaveLength(2);
+            const reading = readApp(checkout(channel, committed));
+            expect(reading).toMatchObject({ from: "manifest", checked: true, entries: before });
+            // Nothing was left to compare that list with, and the run says so.
+            expect(reading.note).toMatch(/castReceiverChannel/);
+            const without = before.map(({ options, ...entry }) => entry);
+            expect(() => buildManifest(checkout(channel, { ...committed, [APP_MANIFEST]: appManifest(without) })))
+                .toThrow(/castReceiverChannel has no options/);
+            // The list gone from a screen that stays is a break to see.
+            expect(() => buildManifest(checkout(channel, { ...committed, ...screen("") })))
+                .toThrow(/CastReceiverSettings\.tsx has no "CHANNEL_LABEL_KEYS"/);
+            expect(() => buildManifest(checkout(channel, en))).toThrow(/is not in the checkout/);
+        });
+
+        // A folder that cannot be opened says nothing about the screen in it. Root opens every folder.
+        test.skipIf(process.platform === "win32" || process.getuid() === 0)("a screen that cannot be reached is not taken for gone", () => {
+            const closed = checkout(channel, { ...en, ...receiver, [APP_MANIFEST]: appManifest(buildManifest(checkout(channel, { ...en, ...receiver }))) });
+            const folder = path.join(closed, path.dirname(RECEIVER));
+            expect(readApp(closed)).toMatchObject({ from: "manifest", checked: true, note: null });
+
+            fs.chmodSync(folder, 0o000);
+            try {
+                expect(() => buildManifest(closed)).toThrow(/EACCES/);
+            } finally {
+                fs.chmodSync(folder, 0o755);
+            }
+        });
+
+        test("a list the manifest does not agree with stops the run", () => {
+            const fewer = entries().map((entry) => (entry.key === "preferedLanguage"
+                ? { ...entry, options: entry.options.slice(1) }
+                : entry));
+            const root = checkout(source, { ...list, ...gone, [APP_MANIFEST]: appManifest(fewer) });
+
+            expect(() => buildManifest(root)).toThrow(Disagreement);
+            expect(() => buildManifest(root)).toThrow(/preferedLanguage\.options/);
+        });
     });
 
     test("is taken alone once the TypeScript is gone", () => {
@@ -715,10 +812,158 @@ describe("the app's manifest", () => {
         expect("wireNames" in buildManifest(manifestOnly(appManifest([{ ...first, wireNames: null }])))[0]).toBe(false);
     });
 
+    test("writes what the app offers for an enum, sorted, without the values its screen never offers", () => {
+        const [first] = readFrom(typescript());
+        const written = (more) =>
+            buildManifest(manifestOnly(JSON.stringify({ schema: 1, settings: [{ ...first, ...more }] })))[0].values;
+        const value = { kind: "enum", name: null, members: [3, 0, 10, 1] };
+
+        expect(written({ value })).toEqual([0, 1, 3, 10]);
+        expect(written({ value, control: { kind: "select", unoffered: { values: [1], reason: "never a choice" } } })).toEqual([0, 3, 10]);
+        // Its list says the same, with the labels.
+        expect(written({ value: { ...value, members: ["a"] }, options: [{ value: "a", label: "A" }] })).toBeUndefined();
+        expect(written({ value: { ...value, kind: "integer" } })).toBeUndefined();
+        for (const members of [null, [], ["a", "a"], ["a", 1], [true]]) {
+            expect(() => written({ value: { ...value, members } })).toThrow(/autoLoginSeerr\.value\.members/);
+        }
+        expect(() => written({ value, control: { unoffered: { values: [2] } } })).toThrow(/autoLoginSeerr\.control\.unoffered/);
+    });
+
+    test("gives the settings the app retired, sorted, with the default of the apps that read them", () => {
+        const retired = (list, settings = []) => readRetired(manifestOnly(JSON.stringify({ schema: 1, settings, retired: list })));
+        const one = { key: "b", default: 3, reason: "replaced" };
+
+        expect(retired([one, { reason: "gone", key: "a", default: null, since: "0.56" }]))
+            .toEqual([{ key: "a", default: null, reason: "gone" }, one]);
+        expect(readRetired(checkout(typescript()))).toBeNull();
+        for (const list of [undefined, [one, one], [{ ...one, key: "" }], [{ ...one, reason: "" }], [{ key: "b", reason: "r" }]]) {
+            expect(() => retired(list)).toThrow(/settings-manifest\.json.*retired/);
+        }
+        expect(() => retired([one], [{ key: "b" }])).toThrow(/b is retired and still a setting/);
+    });
+
     test("neither it nor settings.ts in the checkout stops the run, naming both", () => {
         const root = checkout(null, { "utils/atoms/settingsOverrides.ts": null });
 
         expect(() => buildManifest(root)).toThrow(/settings-manifest\.json.*settings\.ts|settings\.ts.*settings-manifest\.json/);
+    });
+});
+
+// A page of the plugin says which app reads a setting, and nobody types that version: it is
+// the first tag of the app whose Settings has the key.
+describe("the version of the app each setting is read from", () => {
+    const APP_MANIFEST = "utils/settings/settings-manifest.json";
+    const keysAsType = (keys) => `export type Settings = {\n${keys.map((key) => `  ${key}: number;`).join("\n")}\n};\n`;
+    const entries = (...keys) => keys.map((key) => (typeof key === "string" ? { key } : key));
+
+    // A clone of the app: one commit and one tag per version, then develop, which only has its app.json.
+    function clone(tags, develop = "0.56.0") {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "app-settings-versions-"));
+        made.push(root);
+        // Without what git sets for a hook, which would commit these to the repository the hook runs in.
+        const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+        const git = (...args) => execFileSync("git", [
+            "-C", root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+            "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args,
+        ], { env, stdio: "pipe" });
+        const write = (file, text) => {
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+            fs.writeFileSync(path.join(root, file), text);
+        };
+        git("init", "-q");
+        for (const [tag, held] of Object.entries(tags)) {
+            fs.rmSync(path.join(root, "utils"), { recursive: true, force: true });
+            for (const [file, text] of Object.entries(Array.isArray(held) ? { "utils/atoms/settings.ts": keysAsType(held) } : held)) {
+                write(file, text);
+            }
+            git("add", "-A");
+            git("commit", "-q", "--allow-empty", "-m", tag);
+            git("tag", tag);
+        }
+        write("app.json", JSON.stringify({ expo: { version: develop } }));
+        return root;
+    }
+
+    test("is nothing for a key the oldest version already had, and the tag that brought it for a later one", () => {
+        const root = clone({ "v0.54.1": ["a"], "v0.55.0": ["a", "b"], "v0.55.2": ["a", "b", "c"] });
+
+        expect(readVersions(root, entries("a", "b", "c"), [])).toEqual({
+            floor: "0.54.1", latest: "0.55.2", since: { a: null, b: "0.55.0", c: "0.55.2" }, until: {},
+        });
+    });
+
+    test("counts a key a tag has under one of its other names", () => {
+        const root = clone({ "v0.54.1": ["oldName"], "v0.55.0": ["newName"] });
+
+        expect(readVersions(root, entries({ key: "newName", wireNames: ["block.name", "oldName"] }), []).since)
+            .toEqual({ newName: null });
+    });
+
+    test("is develop's for a key no tag has, or newer than the last tag when develop still carries that one", () => {
+        const tags = { "v0.54.1": ["a"], "v0.55.2": ["a"] };
+
+        expect(readVersions(clone(tags), entries("a", "b"), []).since).toEqual({ a: null, b: "0.56.0" });
+        expect(readVersions(clone(tags, "0.55.2"), entries("a", "b"), []).since).toEqual({ a: null, b: ">0.55.2" });
+        // A fix tagged from a branch leaves develop behind it.
+        expect(readVersions(clone(tags, "0.55.1"), entries("a", "b"), []).since).toEqual({ a: null, b: ">0.55.2" });
+    });
+
+    test("starts over for a key that left and came back", () => {
+        const root = clone({ "v0.54.1": ["a"], "v0.55.0": ["b"], "v0.55.1": ["a"] });
+
+        expect(readVersions(root, entries("a"), []).since).toEqual({ a: "0.55.1" });
+    });
+
+    test("ends, for a retired key, at the first version that no longer reads it", () => {
+        const root = clone({ "v0.54.1": ["a", "gone", "kept"], "v0.55.0": ["a", "kept"], "v0.55.2": ["a", "kept"] });
+
+        expect(readVersions(root, entries("a"), entries("gone", "kept", "older")).until)
+            .toEqual({ gone: "0.55.0", kept: "0.56.0", older: "0.54.1" });
+    });
+
+    test("reads the tags in the order of their versions, and only those that are one from the oldest on", () => {
+        const root = clone({
+            "v0.54.10": ["a", "b"], "v0.54.1": ["a"], "v0.54.9": ["a"],
+            "v0.51.0": [], "v0.56.0-beta.1": [], "nightly": [], "v1": [],
+        });
+
+        expect(readVersions(root, entries("a", "b"), [])).toMatchObject({ latest: "0.54.10", since: { a: null, b: "0.54.10" } });
+    });
+
+    test("reads a tag that carries the app's manifest from it, whether or not settings.ts still holds the settings", () => {
+        const manifest = JSON.stringify({ schema: 1, settings: [{ key: "a" }, { key: "newName", wireNames: ["oldName"] }], retired: [] });
+        const root = clone({ "v0.54.1": ["a"], "v0.56.0": { [APP_MANIFEST]: manifest, "utils/atoms/settings.ts": "export {};" } }, "0.57.0");
+
+        expect(readVersions(root, entries("a", "oldName", "newName", "b"), []).since)
+            .toEqual({ a: null, oldName: "0.56.0", newName: "0.56.0", b: "0.57.0" });
+    });
+
+    test.each([
+        ["GIT_DIR", ".git"],
+        ["GIT_OBJECT_DIRECTORY", ".git/objects"],
+        ["GIT_ALTERNATE_OBJECT_DIRECTORIES", ".git/objects"],
+    ])("reads the clone it is given, even from a hook of another repository that sets %s", (name, at) => {
+        const [root, other] = [clone({ "v0.54.1": ["a"] }), clone({ "v0.54.1": [], "v0.60.0": [] })];
+        const before = process.env[name];
+        process.env[name] = path.join(other, at);
+        try {
+            expect(readVersions(root, entries("a"), [])).toMatchObject({ latest: "0.54.1", since: { a: null } });
+        } finally {
+            if (before === undefined) delete process.env[name];
+            else process.env[name] = before;
+        }
+    });
+
+    test("a clone without the app's tags stops the run, naming the one that is missing", () => {
+        for (const root of [clone({}), clone({ "v0.55.0": ["a"] }), checkout("")]) {
+            expect(() => readVersions(root, entries("a"), [])).toThrow(Unreadable);
+            expect(() => readVersions(root, entries("a"), [])).toThrow(/v0\.54\.1/);
+        }
+    });
+
+    test("a tag it cannot read, or an app.json without a version, stops the run", () => {
+        expect(() => readVersions(clone({ "v0.54.1": { "README.md": "" } }), entries("a"), [])).toThrow(/v0\.54\.1/);
+        expect(() => readVersions(clone({ "v0.54.1": ["a"] }, "next"), entries("a"), [])).toThrow(/app\.json/);
     });
 });
 
@@ -727,8 +972,10 @@ describe("what a run says it read", () => {
 
     test("names the source, and why the TypeScript was not read", () => {
         expect(report({ from: "typescript", checked: false, note: null }))
-            .toEqual([expect.stringMatching(/TypeScript: the checkout has no utils\/settings\/settings-manifest\.json/)]);
+            .toEqual([expect.stringMatching(/TypeScript: the checkout has no utils\/settings\/settings-manifest\.json, .* stay as they were/)]);
         expect(report({ from: "manifest", checked: true, note: null })).toEqual([expect.stringMatching(/the TypeScript agrees/)]);
+        expect(report({ from: "manifest", checked: true, note: "castReceiverChannel was not compared" }))
+            .toEqual([expect.stringMatching(/the TypeScript agrees; castReceiverChannel was not compared$/)]);
         expect(report(alone)).toEqual([expect.stringMatching(/alone: settings\.ts has no "defaultValues"/)]);
     });
 

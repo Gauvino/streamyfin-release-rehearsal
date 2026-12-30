@@ -21,6 +21,7 @@ using Jellyfin.Plugin.Streamyfin.PushNotifications.models;
 using Jellyfin.Plugin.Streamyfin.Recommendations;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Devices;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -468,6 +469,38 @@ public class StreamyfinController : ControllerBase
   [ProducesResponseType(StatusCodes.Status200OK)]
   public ActionResult<IReadOnlyList<SettingsFormField>> GetSettingsForm() =>
     new JsonResult(SettingsForm.Describe(Libraries()));
+
+  /// <summary>
+  /// How many devices ran each version of the app lately, for each account.
+  /// </summary>
+  /// <param name="devices">The server's devices.</param>
+  /// <param name="days">How far back a device counts, from 1 to 365 days.</param>
+  /// <returns>The counts, which name no device.</returns>
+  /// <remarks>
+  /// The form says which versions read a setting, and this says how many devices run them, so a
+  /// page can tell an administrator that a lock reaches nobody yet.
+  /// </remarks>
+  [HttpGet("v1/devices/versions")]
+  [Authorize(Policy = Policies.RequiresElevation)]
+  [ProducesResponseType(StatusCodes.Status200OK)]
+  [ProducesResponseType(StatusCodes.Status400BadRequest)]
+  public ActionResult<AppDeviceVersions> GetAppDeviceVersions([FromServices] IDeviceManager devices, [FromQuery] int days = 30) =>
+    AppDeviceVersions.Read(devices, _time, days) is { } counted ? new JsonResult(counted) : BadRequest("days goes from 1 to 365.");
+
+  /// <summary>
+  /// The admin pages' texts in one language.
+  /// </summary>
+  /// <param name="language">The dashboard's language, as the browser names it.</param>
+  /// <returns>Each English text that has a translation, with it.</returns>
+  /// <remarks>
+  /// Jellyfin gives a plugin's page no way to its own translations, so the pages ask for
+  /// theirs here. An unknown language answers nothing, and the pages stay in English.
+  /// </remarks>
+  [HttpGet("v1/texts")]
+  [Authorize(Policy = Policies.RequiresElevation)]
+  [ProducesResponseType(StatusCodes.Status200OK)]
+  public ActionResult<IReadOnlyDictionary<string, string>> GetPageTexts([FromQuery] string? language) =>
+    new JsonResult(PageTexts.For(language));
 
   /// <summary>
   /// The notification events, as the admin page needs them.
@@ -1408,8 +1441,10 @@ public class StreamyfinController : ControllerBase
     return AwaitedFor(user);
   }
 
-  private static List<AwaitedTitleDto> AwaitedFor(User user) =>
-    [.. StreamyfinPlugin.Instance!.Database.GetAwaitedTitles(user.Id).Select(AwaitedTitleDto.From)];
+  private List<AwaitedTitleDto> AwaitedFor(User user) =>
+    [.. StreamyfinPlugin.Instance!.Database.GetAwaitedTitles(user.Id).Select(row => AwaitedTitleDto.From(
+      row,
+      row.ArrivedItemId is { } held && AwaitedTitleAnnouncer.MaySayItIsHere(_libraryManager, user, held)))];
 
   // Whether the person can already open the title here, found by its ids. A show counts
   // only with an episode in it: Sonarr makes a show's folder before anything is in it.
