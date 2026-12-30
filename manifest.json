@@ -9,6 +9,22 @@
         "imageUrl": "https://raw.githubusercontent.com/streamyfin/jellyfin-plugin-streamyfin/main/logo.png",
         "versions": [
             {
+                "version": "0.73.0.9",
+                "changelog": "- See the full changelog at [GitHub](https://github.com/Gauvino/streamyfin-release-rehearsal/releases/tag/0.73.0.9)\n",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/Gauvino/streamyfin-release-rehearsal/releases/download/0.73.0.9/streamyfin-0.73.0.9-jf12.zip",
+                "checksum": "c1ee93f257d37c20d5f2004e7ae168a0",
+                "timestamp": "2026-12-30T08:17:32Z"
+            },
+            {
+                "version": "0.73.0.9",
+                "changelog": "- See the full changelog at [GitHub](https://github.com/Gauvino/streamyfin-release-rehearsal/releases/tag/0.73.0.9)\n",
+                "targetAbi": "10.11.9.0",
+                "sourceUrl": "https://github.com/Gauvino/streamyfin-release-rehearsal/releases/download/0.73.0.9/streamyfin-0.73.0.9-jf11.zip",
+                "checksum": "f011a486ac47beb67bbaf8e72aa29081",
+                "timestamp": "2026-12-30T08:17:31Z"
+            },
+            {
                 "version": "0.71.0.0",
                 "changelog": "- See the full changelog at [GitHub](https://github.com/streamyfin/jellyfin-plugin-streamyfin/releases/tag/0.71.0.0)\n",
                 "targetAbi": "12.0.0.0",
